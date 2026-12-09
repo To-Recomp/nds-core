@@ -41,6 +41,12 @@ pub trait Arm7Read {
     fn read32(&mut self, addr: u32) -> u32;
 }
 
+/// ARM7-side memory write access for sound capture.
+pub trait Arm7Write {
+    fn write16(&mut self, addr: u32, val: u16);
+    fn write32(&mut self, addr: u32, val: u32);
+}
+
 pub const SCREEN_W: usize = 256;
 pub const SCREEN_H: usize = 192;
 /// ARM9 clock in Hz. Scheduler counts ARM9 cycles; ARM7 and the bus run at half rate.
