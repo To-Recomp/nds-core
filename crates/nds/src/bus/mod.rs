@@ -653,6 +653,31 @@ impl Bus {
         (self.ime[c], self.ie[c], self.iflag[c])
     }
 
+    /// One-line summary of the video state (DISPCNT/BRIGHT of both engines, POWCNT1, VRAMCNT-independent).
+    pub fn debug_video(&self) -> String {
+        let r = |g: &Option<Box<Gpu2d>>, o: u32, s: u8| g.as_ref().map_or(0, |g| g.read_reg(o, s));
+        format!(
+            "powcnt1={:04x} A: dispcnt={:08x} bright={:04x} bldcnt={:04x} | B: dispcnt={:08x} bright={:04x}",
+            self.powcnt1,
+            r(&self.gpu2d_a, 0, 4),
+            r(&self.gpu2d_a, 0x6C, 2),
+            r(&self.gpu2d_a, 0x50, 2),
+            r(&self.gpu2d_b, 0, 4),
+            r(&self.gpu2d_b, 0x6C, 2),
+        )
+    }
+
+    /// Hex dump of the 2D register files (A, B).
+    pub fn debug_2d_regs(&self) -> String {
+        let h = |g: &Option<Box<Gpu2d>>| g.as_ref().map_or(String::new(), |g| g.debug_regs().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().chunks(16).map(|c| c.concat()).collect::<Vec<_>>().join("\n  "));
+        format!("A:\n  {}\nB:\n  {}", h(&self.gpu2d_a), h(&self.gpu2d_b))
+    }
+
+    /// Flat LCDC-layout VRAM (banks A..I back to back) and the nine VRAMCNT values.
+    pub fn debug_vram(&self) -> (&[u8], [u8; 9]) {
+        (&self.vram.mem, self.vram.cnt)
+    }
+
     pub fn debug_vcount(&self) -> u32 {
         self.vcount
     }

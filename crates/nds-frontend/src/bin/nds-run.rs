@@ -2,7 +2,7 @@ use nds_frontend::save::{load_save, save_path_for};
 use nds_frontend::{run_headless, run_windowed, HeadlessOpts, WindowOpts};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: nds-run <rom.nds> [--headless] [--frames N] [--dump-every K] \
+const USAGE: &str = "usage: nds-run <rom.nds> [--headless] [--frames N] [--dump-every K] [--dump-from N] \
 [--dump-dir DIR | --dump-frames DIR] [--script FILE] [--wav FILE] [--stats] [--no-audio] \
 [--scale N] [--fullscreen] [--save FILE]";
 
@@ -30,6 +30,7 @@ fn real_main() -> Result<(), String> {
                 frames_given = true;
             }
             "--dump-every" => h.dump_every = Some(val("--dump-every")?.parse().map_err(|_| "bad --dump-every")?),
+            "--dump-from" => h.dump_from = val("--dump-from")?.parse().map_err(|_| "bad --dump-from")?,
             "--dump-dir" | "--dump-frames" => h.dump_dir = Some(val("--dump-dir")?.into()),
             "--script" => h.script = Some(val("--script")?.into()),
             "--wav" => h.wav = Some(val("--wav")?.into()),

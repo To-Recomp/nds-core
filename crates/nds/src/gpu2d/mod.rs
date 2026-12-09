@@ -185,6 +185,11 @@ impl Gpu2d {
         }
     }
 
+    /// Raw register file (debugging).
+    pub fn debug_regs(&self) -> &[u8] {
+        &self.regs.b
+    }
+
     pub fn bg0_is_3d(&self) -> bool {
         !self.is_b && self.regs.dispcnt() & 8 != 0
     }
@@ -353,7 +358,8 @@ impl Gpu2d {
                     (ch(0) | ch(5) << 5 | ch(10) << 10) as u16 | if alpha { 0x8000 } else { 0 }
                 }
             };
-            let o = (woff + (line * w + x as u32) * 2) & 0x1FFFF;
+            // rows are always 256 pixels apart, whatever the capture width
+            let o = (woff + line * 512 + x as u32 * 2) & 0x1FFFF;
             env.vram.lcdc_write16(dst_base + o, r);
         }
         if line + 1 >= h {
@@ -864,7 +870,7 @@ impl Gpu2d {
                         tile_idx * unit + (ty * w as u32 + tx) * 2
                     } else {
                         let (xbits, wpx) = if dc & 0x20 != 0 { (5, 256) } else { (4, 128) };
-                        let bx = (tile_idx & ((1 << xbits) - 1)) * 16 + tx;
+                        let bx = (tile_idx & ((1 << xbits) - 1)) * 8 + tx;
                         let by = (tile_idx >> xbits) * 8 + ty;
                         (by * wpx + bx) * 2
                     };
@@ -1099,9 +1105,30 @@ mod tests {
         let _ = run(&mut g, &mut tv, &pal, &oam, 0);
         assert_eq!(rd(&tv.lcdc, 0x20000), 0x801F);
         assert_eq!(rd(&tv.lcdc, 0x20000 + 16), 0xFC00);
-        for l in 1..128 {
+        let first = rd(&tv.lcdc, 0x20000);
+        run(&mut g, &mut tv, &pal, &oam, 1);
+        // second captured line lands one 256-pixel row below, not right after the 128 pixels of line 0
+        assert_eq!(rd(&tv.lcdc, 0x20000 + 512), first);
+        for l in 2..128 {
             run(&mut g, &mut tv, &pal, &oam, l);
         }
         assert_eq!(g.read_reg(0x64, 4) >> 31, 0);
+    }
+
+    #[test]
+    fn bitmap_obj_2d_mapping_steps_8_pixels_per_tile_number() {
+        let (mut g, mut tv, pal, mut oam) = text_scene();
+        // engine A: OBJ on, bitmap OBJ 2D with 256-pixel wide matrix (bit 5), no 1D mapping
+        let dc = g.read_reg(0, 4) | 1 << 12 | 1 << 5;
+        g.write_reg(0, 4, dc & !0x10);
+        // 8x8 bitmap sprite (shape 0 size 0) at (0,0), bitmap mode (attr0 bits 10-11 = 3), tile number 3 => x offset 24 px
+        let a0 = 3 << 10;
+        oam[0..2].copy_from_slice(&(a0 as u16).to_le_bytes());
+        oam[2..4].copy_from_slice(&0u16.to_le_bytes());
+        oam[4..6].copy_from_slice(&(3u16 | 15 << 12).to_le_bytes());
+        // pixel (24,0) of the matrix: opaque green; the 16-pixel-per-tile reading would look at (48,0)
+        tv.obj[24 * 2..24 * 2 + 2].copy_from_slice(&0x83E0u16.to_le_bytes());
+        let o = run(&mut g, &mut tv, &pal, &oam, 0);
+        assert_eq!(o[0], GREEN);
     }
 }

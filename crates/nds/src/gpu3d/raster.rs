@@ -408,6 +408,14 @@ impl Raster {
         }
     }
 
+    /// Edge marking applies only where a 4-neighbour belongs to a different polygon ID and lies behind this pixel.
+    fn is_boundary(&self, x: usize, y: usize) -> bool {
+        let i = y * 256 + x;
+        let (id, d) = (self.attr[i] & A_ID, self.depth[i]);
+        let chk = |j: usize| (self.attr[j] & A_ID) != id && self.depth[j] >= d;
+        (x > 0 && chk(i - 1)) || (x < 255 && chk(i + 1)) || (y > 0 && chk(i - 256)) || (y < 191 && chk(i + 256))
+    }
+
     fn post(&mut self, regs: &RenderRegs, out: &mut [[u32; 256]]) {
         let edge_on = regs.cnt & (1 << 5) != 0;
         let fog_on = regs.cnt & (1 << 7) != 0;
@@ -420,7 +428,7 @@ impl Raster {
                 let i = y * 256 + x;
                 let at = self.attr[i];
                 let mut c = self.color[i];
-                if edge_on && at & A_EDGE != 0 {
+                if edge_on && at & A_EDGE != 0 && self.is_boundary(x, y) {
                     let e = regs.edge[((at & A_ID) >> 3) as usize] as u32;
                     c = pack(up6((e & 31) as i32), up6(((e >> 5) & 31) as i32), up6(((e >> 10) & 31) as i32), 31);
                 }

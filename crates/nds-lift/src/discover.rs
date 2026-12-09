@@ -54,6 +54,8 @@ pub struct Discovery {
     flags: Vec<u8>,
     log: Vec<(usize, u8)>,
     pub stats: Stats,
+    /// Why the last speculative exploration was rejected: `(address, reason)`.
+    pub last_reject: Option<(u32, &'static str)>,
 }
 
 fn valid_external(a: u32) -> bool {
@@ -63,7 +65,7 @@ fn valid_external(a: u32) -> bool {
 impl Discovery {
     pub fn new(img: Image) -> Self {
         let n = img.data.len() / 2 + 2;
-        Discovery { img, flags: vec![0; n], log: Vec::new(), stats: Stats::default() }
+        Discovery { img, flags: vec![0; n], log: Vec::new(), stats: Stats::default(), last_reject: None }
     }
 
     #[inline]
@@ -135,7 +137,9 @@ impl Discovery {
 
     /// Previous ARM word is `mov lr, pc` (call idiom before an indirect jump).
     fn prev_is_mov_lr_pc(&self, a: u32) -> bool {
-        a >= 4 && self.rd32(a - 4).map_or(false, |w| w & 0x0FFF_FFFF == 0x01A0_E00F)
+        // `mov lr, pc` / `add lr, pc, #imm` right before the branch (return address = after the branch)
+        let sets_lr = |w: u32| w & 0x0FFF_FFFF == 0x01A0_E00F || w & 0x0FFF_F000 == 0x028F_E000;
+        a >= 4 && self.rd32(a - 4).map_or(false, sets_lr)
     }
 
     fn plausible_target(&self, w: u32) -> bool {
@@ -221,6 +225,7 @@ impl Discovery {
             let mut a = pc & !1;
             if !thumb && a & 3 != 0 {
                 if spec {
+                    self.last_reject = Some((pc, "misaligned ARM entry"));
                     ok = false;
                     break;
                 }
@@ -230,6 +235,7 @@ impl Discovery {
             loop {
                 let Some(i) = self.idx(a) else {
                     if spec && !valid_external(a) {
+                        self.last_reject = Some((a, "ran off the image into an invalid address"));
                         ok = false;
                         break 'outer;
                     }
@@ -238,6 +244,7 @@ impl Discovery {
                 let fl = self.flags[i];
                 if fl & (F_DATA | F_COVER) != 0 {
                     if spec {
+                        self.last_reject = Some((a, "runs into data or code of another mode"));
                         ok = false;
                         break 'outer;
                     }
@@ -287,6 +294,7 @@ impl Discovery {
                     }
                     Flow::Jump(t) => {
                         if spec && !self.contains(t & !1) && !valid_external(t) {
+                            self.last_reject = Some((t, "jump to an implausible address"));
                             ok = false;
                             break 'outer;
                         }
@@ -298,6 +306,7 @@ impl Discovery {
                     }
                     Flow::Call(t) => {
                         if spec && !self.contains(t & !1) && !valid_external(t) {
+                            self.last_reject = Some((t, "call to an implausible address"));
                             ok = false;
                             break 'outer;
                         }
@@ -321,6 +330,7 @@ impl Discovery {
                     }
                     Flow::Stop => {
                         if spec {
+                            self.last_reject = Some((a, "undefined or stop instruction"));
                             ok = false;
                             break 'outer;
                         }
@@ -336,7 +346,7 @@ impl Discovery {
                 }
             }
         }
-        if spec && (!ok || count < 3) {
+        if spec && (!ok || count < 2) {
             while self.log.len() > log_start {
                 let (i, old) = self.log.pop().unwrap();
                 self.flags[i] = old;
@@ -607,5 +617,24 @@ mod tests {
         let mut d = Discovery::new(img(0x4000, &d_words, true));
         assert!(!d.explore(0x4000, true));
         assert_eq!(d.blocks(64).len(), 0);
+    }
+
+    #[test]
+    fn return_address_after_manual_link_is_a_block() {
+        // 0x5000: add lr,pc,#0 ; bx r0 ; 0x5008: mov r1,#1 ; bx lr   (call through a register)
+        let words = [0xE28F_E000, 0xE12F_FF10, 0xE3A0_1001, 0xE12F_FF1E];
+        let d = discover(img(0x5000, &words, false), &[0x5000], &[], false);
+        let starts: Vec<u32> = d.blocks(64).iter().map(|b| b.pc).collect();
+        assert!(starts.contains(&0x5008), "{starts:x?}");
+    }
+
+    #[test]
+    fn two_instruction_thumb_stub_is_accepted_speculatively() {
+        // swi 6 ; bx lr
+        let mut d = Discovery::new(img(0x6000, &[0x4770_DF06], false));
+        assert!(d.explore(0x6001, true));
+        // swi ends a block (the HLE may halt); the bx lr after it is its own block
+        let starts: Vec<u32> = d.blocks(64).iter().map(|b| b.pc).collect();
+        assert_eq!(starts, vec![0x6001, 0x6003]);
     }
 }

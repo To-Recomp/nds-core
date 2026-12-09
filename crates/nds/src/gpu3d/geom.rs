@@ -670,9 +670,9 @@ impl Gpu3d {
                 self.vertex();
             }
             0x28 => {
-                self.vx = self.vx.wrapping_add(sext10(p[0]) << 3);
-                self.vy = self.vy.wrapping_add(sext10(p[0] >> 10) << 3);
-                self.vz = self.vz.wrapping_add(sext10(p[0] >> 20) << 3);
+                self.vx = self.vx.wrapping_add(sext10(p[0]));
+                self.vy = self.vy.wrapping_add(sext10(p[0] >> 10));
+                self.vz = self.vz.wrapping_add(sext10(p[0] >> 20));
                 self.vertex();
             }
             0x29 => self.pend_attr = p[0],

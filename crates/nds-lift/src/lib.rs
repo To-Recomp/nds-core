@@ -5,6 +5,7 @@
 //! Generated code is derived from copyrighted ROM data: write it to a build `OUT_DIR` only.
 
 pub mod codegen;
+pub mod cover;
 pub mod decode;
 pub mod discover;
 pub mod gen;

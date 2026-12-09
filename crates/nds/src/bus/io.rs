@@ -427,7 +427,7 @@ impl Bus {
             v &= !2;
         }
         if self.spi.touch.is_some() {
-            v &= !8;
+            v &= !0x40;
         }
         v
     }

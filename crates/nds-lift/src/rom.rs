@@ -195,6 +195,13 @@ pub struct ModuleParams {
 }
 
 #[derive(Clone, Debug)]
+pub struct Autoload {
+    pub addr: u32,
+    pub data: Vec<u8>,
+    pub bss: u32,
+}
+
+#[derive(Clone, Debug)]
 pub struct Overlay {
     pub id: u32,
     pub ram_addr: u32,
@@ -216,17 +223,52 @@ pub struct Rom {
     pub arm9: Binary,
     pub arm7: Binary,
     pub params9: Option<ModuleParams>,
+    pub params7: Option<ModuleParams>,
     pub ov9: Vec<Overlay>,
     pub ov7: Vec<Overlay>,
 }
 
 fn find_module_params(bin: &[u8]) -> Option<usize> {
     // ..., sdk_version, 0xDEC00621, 0x2106C0DE : 9 words, the first nitrocode is word 7.
-    let lim = bin.len().min(0x1_0000);
+    let lim = bin.len();
     let mut o = 28;
     while o + 8 <= lim {
         if rd32(bin, o) == 0xDEC0_0621 && rd32(bin, o + 4) == 0x2106_C0DE {
             return Some(o - 28);
+        }
+        o += 4;
+    }
+    None
+}
+
+/// Older SDK ARM7 binaries carry no module params: their start-up code references a 3-word record
+/// `{table_start, table_end, data_start}` (RAM addresses) whose table lists `{dest, size, bss}` blocks
+/// copied from consecutive bytes at `data_start`; the table ends the file. Returns the static prefix
+/// length (`data_start - ram`) and the blocks.
+pub fn find_legacy_autoload(bin: &[u8], ram: u32) -> Option<(usize, Vec<Autoload>)> {
+    let end = ram.wrapping_add(bin.len() as u32);
+    let lim = bin.len().min(0x1000);
+    let mut o = 0;
+    while o + 12 <= lim {
+        let (ts, te, ds) = (rd32(bin, o), rd32(bin, o + 4), rd32(bin, o + 8));
+        if te == end && ts < te && (te - ts) % 12 == 0 && ds >= ram && ds < ts {
+            let mut off = (ds - ram) as usize;
+            let mut v = Vec::new();
+            let mut a = (ts - ram) as usize;
+            let mut ok = true;
+            while a + 12 <= bin.len() {
+                let (addr, size, bss) = (rd32(bin, a), rd32(bin, a + 4) as usize, rd32(bin, a + 8));
+                if off + size > bin.len() {
+                    ok = false;
+                    break;
+                }
+                v.push(Autoload { addr, data: bin[off..off + size].to_vec(), bss });
+                off += size;
+                a += 12;
+            }
+            if ok && off == (ts - ram) as usize && !v.is_empty() {
+                return Some(((ds - ram) as usize, v));
+            }
         }
         o += 4;
     }
@@ -330,6 +372,17 @@ impl Rom {
             }
             params9 = Some(p);
         }
+        let a7_raw = &rom[a7_off..a7_off + a7_size];
+        let params7 = find_module_params(a7_raw).map(|po| ModuleParams {
+            offset: po,
+            autoload_list_start: rd32(a7_raw, po),
+            autoload_list_end: rd32(a7_raw, po + 4),
+            autoload_start: rd32(a7_raw, po + 8),
+            static_bss_start: rd32(a7_raw, po + 12),
+            static_bss_end: rd32(a7_raw, po + 16),
+            compressed_static_end: rd32(a7_raw, po + 20),
+            sdk_version: rd32(a7_raw, po + 24),
+        });
         let ov9 = parse_overlays(rom, y9_off, y9_len, fat_off, fat_len)?;
         let ov7 = parse_overlays(rom, y7_off, y7_len, fat_off, fat_len)?;
         Ok(Rom {
@@ -338,9 +391,32 @@ impl Rom {
             arm9: Binary { ram_addr: a9_ram, entry: a9_entry, data: data9, stored_len: a9_size, compressed: compressed9 },
             arm7: Binary { ram_addr: a7_ram, entry: a7_entry, data: rom[a7_off..a7_off + a7_size].to_vec(), stored_len: a7_size, compressed: false },
             params9,
+            params7,
             ov9,
             ov7,
         })
+    }
+
+    /// Blocks the start-up code copies to their run-time address (ITCM/DTCM on ARM9, WRAM on ARM7):
+    /// `(dest address, bytes, bss size)`.
+    pub fn autoloads(&self, cpu7: bool) -> Vec<Autoload> {
+        let (bin, p) = if cpu7 { (&self.arm7, &self.params7) } else { (&self.arm9, &self.params9) };
+        let Some(p) = p else {
+            return if cpu7 { find_legacy_autoload(&bin.data, bin.ram_addr).map(|(_, v)| v).unwrap_or_default() } else { Vec::new() };
+        };
+        let mut v = Vec::new();
+        let (mut off, mut a) = (p.autoload_start.wrapping_sub(bin.ram_addr) as usize, p.autoload_list_start.wrapping_sub(bin.ram_addr) as usize);
+        let end = p.autoload_list_end.wrapping_sub(bin.ram_addr) as usize;
+        while a + 12 <= end && a + 12 <= bin.data.len() {
+            let (addr, size, bss) = (rd32(&bin.data, a), rd32(&bin.data, a + 4) as usize, rd32(&bin.data, a + 8));
+            if off + size > bin.data.len() {
+                break;
+            }
+            v.push(Autoload { addr, data: bin.data[off..off + size].to_vec(), bss });
+            off += size;
+            a += 12;
+        }
+        v
     }
 
     pub fn info(&self) -> String {
@@ -366,6 +442,21 @@ impl Rom {
         }
         let b = &self.arm7;
         let _ = writeln!(s, "ARM7: ram {:#010x} entry {:#010x} size {:#x}", b.ram_addr, b.entry, b.data.len());
+        if let Some(p) = &self.params7 {
+            let _ = writeln!(
+                s,
+                "  module params @+{:#x}: autoload {:#x}..{:#x} start {:#x} bss {:#x}..{:#x} comp_end {:#x} sdk {:#x}",
+                p.offset, p.autoload_list_start, p.autoload_list_end, p.autoload_start, p.static_bss_start, p.static_bss_end, p.compressed_static_end, p.sdk_version
+            );
+        }
+        for (name, cpu7) in [("ARM9", false), ("ARM7", true)] {
+            if cpu7 && self.params7.is_none() && !self.autoloads(true).is_empty() {
+                let _ = writeln!(s, "  ARM7: legacy start-up autoload table (no module params)");
+            }
+            for al in self.autoloads(cpu7) {
+                let _ = writeln!(s, "  {name} autoload -> {:#010x} size {:#x} bss {:#x}", al.addr, al.data.len(), al.bss);
+            }
+        }
         for (name, ovs) in [("y9", &self.ov9), ("y7", &self.ov7)] {
             let _ = writeln!(s, "{} overlays: {}", name, ovs.len());
             for o in ovs {
@@ -439,5 +530,27 @@ mod tests {
         wr32(&mut b, po + 28, 0xDEC0_0621);
         wr32(&mut b, po + 32, 0x2106_C0DE);
         assert_eq!(find_module_params(&b), Some(po));
+    }
+
+    #[test]
+    fn legacy_arm7_autoload_table() {
+        // static part 0x40 bytes, two blocks (8 and 4 bytes), table at the end of the file
+        let ram = 0x0238_0000u32;
+        let mut b = vec![0u8; 0x40];
+        let table = ram + 0x40 + 12;
+        let end = table + 24;
+        let data = ram + 0x40;
+        for (k, w) in [table, end, data].iter().enumerate() {
+            b[0x10 + 4 * k..0x14 + 4 * k].copy_from_slice(&w.to_le_bytes());
+        }
+        b.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        for w in [0x037F_8000u32, 8, 0x100, 0x027E_0000, 4, 0x20] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        let (n, blocks) = find_legacy_autoload(&b, ram).expect("table");
+        assert_eq!(n, 0x40);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].addr, blocks[0].data.clone(), blocks[0].bss), (0x037F_8000, vec![1, 2, 3, 4, 5, 6, 7, 8], 0x100));
+        assert_eq!((blocks[1].addr, blocks[1].data.clone(), blocks[1].bss), (0x027E_0000, vec![9, 10, 11, 12], 0x20));
     }
 }

@@ -579,4 +579,60 @@ mod tests {
         g.step(10_000);
         assert_eq!(g.pos[12], 0x1000);
     }
+
+    #[test]
+    fn vtx_diff_is_in_units_of_one_4096th() {
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        // fullscreen-ish quad built with VTX_16 then VTX_DIFF offsets of +/-0x200 (= 1/8 unit)
+        g.gx_cmd_port(0x40, 1);
+        vtx16(&mut g, -0x1000, -0x1000, 0);
+        g.gx_cmd_port(0x28, 0x1FF); // x += 511
+        g.gx_cmd_port(0x28, 0x1FFu32 << 10); // y += 511
+        g.gx_cmd_port(0x28, 0x3FF); // x -= 1
+        g.gx_cmd_port(0x41, 0);
+        g.step(10_000_000);
+        assert_eq!(g.geo.polys.len(), 1);
+        let v = &g.geo.verts;
+        // x: -1.0 -> -1.0+1/8 -> still -0.875 + 0 ... compare the first two vertices' screen x
+        let dx = (v[1].x - v[0].x).abs();
+        // 511/4096 of the half-width (128px) = ~16px; an 8x error would give 128px
+        assert_eq!(dx, 16, "{:?}", v);
+    }
+
+    #[test]
+    fn edge_marking_only_between_different_polygon_ids() {
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.write_reg(0x0400_0060, 2, 1 << 5); // edge marking on
+        g.write_reg(0x0400_0330, 2, 0x001F); // edge colour for ids 0..7: red
+        // two adjacent quads with the same polygon id: no edge in between
+        for (x0, x1) in [(-0x1000, 0), (0, 0x1000)] {
+            g.gx_cmd_port(0x40, 1);
+            vtx16(&mut g, x0, -0x800, 0);
+            vtx16(&mut g, x1, -0x800, 0);
+            vtx16(&mut g, x1, 0x800, 0);
+            vtx16(&mut g, x0, 0x800, 0);
+            g.gx_cmd_port(0x41, 0);
+        }
+        run(&mut g);
+        let red = |p: u32| p != 0 && ((p >> 16) & 0xFF) > 0xF0 && ((p >> 8) & 0xFF) < 0x10;
+        assert!(!red(g.line(96)[127]) && !red(g.line(96)[128]), "seam between same-id polygons marked");
+        // outline against the clear plane (id 0 too, but different depth/edge flag): top boundary row is marked
+        // only when ids differ, so use a different id for a third polygon
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.write_reg(0x0400_0060, 2, 1 << 5);
+        g.write_reg(0x0400_0330, 2, 0x001F);
+        g.write_reg(0x0400_0350, 4, 0x7FFF | (5 << 24)); // clear colour with polygon id 5
+        g.gx_cmd_port(0x40, 1);
+        vtx16(&mut g, -0x800, -0x800, 0);
+        vtx16(&mut g, 0x800, -0x800, 0);
+        vtx16(&mut g, 0x800, 0x800, 0);
+        vtx16(&mut g, -0x800, 0x800, 0);
+        g.gx_cmd_port(0x41, 0);
+        run(&mut g);
+        assert!(red(g.line(96)[64]), "left outline missing: {:08x}", g.line(96)[64]);
+        assert!(!red(g.line(96)[128]), "interior marked");
+    }
 }

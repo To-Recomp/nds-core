@@ -1,0 +1,20 @@
+[package]
+name = "lift-smoke"
+version = "0.1.0"
+edition.workspace = true
+build = "build.rs"
+
+[dependencies]
+nds = { path = "../nds" }
+nds-frontend = { path = "../nds-frontend" }
+
+[build-dependencies]
+nds-lift = { path = "../nds-lift" }
+
+[[bin]]
+name = "lift-smoke"
+path = "src/main.rs"
+
+[lib]
+name = "lift_smoke"
+path = "src/lib.rs"

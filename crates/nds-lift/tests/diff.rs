@@ -11,6 +11,7 @@ pub struct Fake {
     pub cycles: u64,
     pub events: Vec<(u8, bool, u32, u32)>,
     salt: u32,
+    last_cost: std::cell::Cell<(u32, u32)>,
 }
 
 fn mix(mut x: u32) -> u32 {
@@ -54,8 +55,11 @@ impl Mem for Fake {
     fn write32(&mut self, _: CpuId, a: u32, v: u32) {
         self.log.push((4, a, v));
     }
-    fn cost(&self, _: CpuId, _: u32, _: bool) -> u32 {
-        0
+    fn cost(&self, _: CpuId, a: u32, is32: bool) -> u32 {
+        // address-dependent non-zero costs so that non-sequential fetch accounting is exercised
+        let c = 1 + (mix(a >> 1) % 7) + is32 as u32;
+        self.last_cost.set((a, c));
+        c
     }
     fn add_cycles(&mut self, n: u32) {
         self.cycles += n as u64;
@@ -132,7 +136,8 @@ fn state(c: &Cpu) -> Vec<u32> {
     v
 }
 
-fn run_case(idx: usize, case: &Case, seed: u64) -> Result<(), String> {
+/// `Ok(true)` = compared, `Ok(false)` = skipped (branch into the middle of the block).
+fn run_case(idx: usize, case: &Case, seed: u64) -> Result<bool, String> {
     let mut rng = Rng(seed ^ (idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let (c0, f0) = setup(case, &mut rng);
     let (mut cl, mut fl) = (c0.clone(), f0.clone());
@@ -143,7 +148,7 @@ fn run_case(idx: usize, case: &Case, seed: u64) -> Result<(), String> {
     let end = ADDR + case.words.len() as u32 * if case.thumb { 2 } else { 4 };
     if (next & !1) > ADDR && (next & !1) < end {
         // branch into the middle of the block: the interpreter loop could not tell the passes apart
-        return Ok(());
+        return Ok(false);
     }
     loop {
         ci.step(&mut fi);
@@ -166,11 +171,16 @@ fn run_case(idx: usize, case: &Case, seed: u64) -> Result<(), String> {
     if fl.events != fi.events {
         errs.push("tcm events differ".into());
     }
-    if fl.cycles != fi.cycles {
-        errs.push(format!("cycles: lifted {} interp {}", fl.cycles, fi.cycles));
+    // The interpreter pays for fetching a taken branch's target inside the branch; lifted code pays at
+    // the start of the next block (the dispatcher resets the sequential-fetch state).
+    let (la, lc) = fi.last_cost.get();
+    let target_fetched = (la ^ next) & !3 == 0 && (next & !1) != end;
+    let icycles = if target_fetched { fi.cycles - lc as u64 } else { fi.cycles };
+    if fl.cycles != icycles {
+        errs.push(format!("cycles: lifted {} interp {} (adjusted {})", fl.cycles, fi.cycles, icycles));
     }
     if errs.is_empty() {
-        Ok(())
+        Ok(true)
     } else {
         Err(format!(
             "case {idx} ({} v5={}) words {:x?} next {:#x}, {} interp steps:\n  {}\n  initial r: {:x?} cpsr {:#x}",
@@ -191,13 +201,17 @@ fn lifted_blocks_match_interpreter() {
     let cases = cases();
     assert!(cases.len() > 15000, "corpus unexpectedly small: {}", cases.len());
     let mut failures = Vec::new();
+    let (mut compared, mut skipped) = (0usize, 0usize);
     for round in 0..3u64 {
         for (i, c) in cases.iter().enumerate() {
-            if let Err(e) = run_case(i, c, 0xC0FFEE + round) {
-                failures.push(e);
+            match run_case(i, c, 0xC0FFEE + round) {
+                Ok(true) => compared += 1,
+                Ok(false) => skipped += 1,
+                Err(e) => failures.push(e),
             }
         }
     }
+    assert!(compared > 10 * skipped, "too many skipped cases: {compared} compared, {skipped} skipped");
     if !failures.is_empty() {
         let n = failures.len();
         panic!("{n} divergences, first {}:\n{}", failures.len().min(8), failures.iter().take(8).cloned().collect::<Vec<_>>().join("\n\n"));

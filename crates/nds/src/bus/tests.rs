@@ -227,9 +227,9 @@ fn keys_and_extkeys() {
     let e = b.read16(A7, 0x0400_0136);
     assert_eq!(e & 1, 1); // X not pressed
     assert_eq!(e & 2, 0); // Y pressed
-    assert_eq!(e & 8, 0); // pen down
+    assert_eq!(e & 0x40, 0); // pen down
     b.set_input(0, None);
-    assert_eq!(b.read16(A7, 0x0400_0136) & 0xB, 0xB);
+    assert_eq!(b.read16(A7, 0x0400_0136) & 0x4B, 0x4B);
 }
 
 #[test]
@@ -471,4 +471,13 @@ fn debug_slices() {
         let s: Vec<String> = l.iter().filter(|x| x.0 == 0).map(|x| format!("{:x}", x.1)).collect();
         eprintln!("T{} irq9={:x?} | {}", nds.debug_cycles().0, nds.debug_irq(A9), s.join(" "));
     }
+}
+
+#[test]
+fn extkeyin_pen_down_is_bit6() {
+    let mut b = bus();
+    assert_eq!(b.read16(A7, 0x0400_0136) & 0x40, 0x40, "pen up");
+    b.set_input(0, Some((10, 10)));
+    assert_eq!(b.read16(A7, 0x0400_0136) & 0x40, 0, "pen down");
+    assert_eq!(b.read16(A7, 0x0400_0136) & 0x08, 0x08, "bit 3 is not the pen");
 }

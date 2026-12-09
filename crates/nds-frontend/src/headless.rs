@@ -13,6 +13,8 @@ pub struct HeadlessOpts {
     /// final frame is dumped.
     pub dump_every: Option<u64>,
     pub dump_dir: Option<PathBuf>,
+    /// Only dump frames numbered >= this.
+    pub dump_from: u64,
     pub script: Option<PathBuf>,
     pub wav: Option<PathBuf>,
     pub stats: bool,
@@ -77,6 +79,8 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
     let mut wav_data: Vec<i16> = Vec::new();
     let mut abuf: Vec<i16> = Vec::new();
     let t0 = Instant::now();
+    // NDS_TRACE=K prints a one-line machine summary to stderr every K frames.
+    let trace_every: Option<u64> = std::env::var("NDS_TRACE").ok().and_then(|v| v.parse().ok());
     for f in 0..opts.frames {
         if let Some(s) = script.as_mut() {
             let (k, t) = s.at(f);
@@ -93,9 +97,29 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
             wav_data.extend_from_slice(&abuf);
         }
         let n = f + 1;
+        if let Some(k) = trace_every {
+            if n % k == 0 {
+                use nds::CpuId;
+                if let Ok(d) = std::env::var("NDS_TRACE_VRAM") {
+                    let (m, cnt) = nds.bus.debug_vram();
+                    eprintln!("vramcnt={cnt:02x?}");
+                    let _ = std::fs::write(format!("{d}/vram_{n:06}.bin"), m);
+                }
+                if std::env::var("NDS_TRACE_REGS").is_ok() {
+                    eprintln!("{}", nds.bus.debug_2d_regs());
+                }
+                eprintln!(
+                    "f{n} pc9={:08x} pc7={:08x} {} irq9={:x?}",
+                    nds.debug_pc(CpuId::Arm9),
+                    nds.debug_pc(CpuId::Arm7),
+                    nds.bus.debug_video(),
+                    nds.debug_irq(CpuId::Arm9)
+                );
+            }
+        }
         if let Some(d) = &opts.dump_dir {
             let due = match opts.dump_every {
-                Some(k) if k > 0 => n % k == 0,
+                Some(k) if k > 0 => n >= opts.dump_from && n % k == 0,
                 _ => false,
             };
             if due || (opts.dump_every.is_none() && n == opts.frames) {

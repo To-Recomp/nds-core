@@ -1,12 +1,13 @@
 //! `nds-lift gen <rom> <out_dir> [--max-blocks N] [--no-heuristics] [--no-overlays] [--no-arm7] [--blocks-per-file N]`
 //! `nds-lift info <rom>`
+//! `nds-lift cover <rom> --frames N` (interpreter dispatch coverage by the lifted set, no rustc)
 //! `nds-lift verify <rom> --frames N [--max-blocks N] [--work DIR]`
-use nds_lift::{gen, rom, verify};
+use nds_lift::{cover, gen, rom, verify};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: nds-lift gen <rom.nds> <out_dir> [--max-blocks N] [--no-heuristics] [--no-overlays] [--no-arm7] [--blocks-per-file N]\n       nds-lift info <rom.nds>\n       nds-lift verify <rom.nds> --frames N [--max-blocks N] [--work DIR]");
+    eprintln!("usage: nds-lift gen <rom.nds> <out_dir> [--max-blocks N] [--no-heuristics] [--no-overlays] [--no-arm7] [--blocks-per-file N]\n       nds-lift info <rom.nds>\n       nds-lift cover <rom.nds> --frames N\n       nds-lift verify <rom.nds> --frames N [--max-blocks N] [--work DIR]");
     ExitCode::from(2)
 }
 
@@ -68,6 +69,10 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        "cover" => {
+            print!("{}", cover::run(&rom, &bytes, frames, &opts));
+            ExitCode::SUCCESS
         }
         "verify" => match verify::run(&rom, rom_path, frames, &opts, work) {
             Ok(true) => ExitCode::SUCCESS,

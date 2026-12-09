@@ -1160,6 +1160,7 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
 
 /// Runtime helpers the generated code refers to (`rt::mulcyc`). Emitted once per generated set.
 pub const RT_SOURCE: &str = "\
+#[allow(dead_code)]
 pub mod rt {
     /// ARMv4 multiplier early termination cycles.
     #[inline(always)]

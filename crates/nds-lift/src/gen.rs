@@ -49,15 +49,19 @@ pub struct Src {
     pub spec_entries: Vec<u32>,
     /// Extra `(page_addr, hash)` aliases for pages whose content differs at another boot stage.
     pub alt_pages: Vec<(u32, u64)>,
+    /// Bytes memory holds at `base` at run time when they extend beyond `code` (page-hash context:
+    /// e.g. the autoload data that follows the static part); empty = `code`.
+    pub ctx: Vec<u8>,
 }
 
 impl Src {
     fn page_hash(&self, page: u32) -> u64 {
         let mut buf = [0u8; PAGE as usize];
         let off = page.wrapping_sub(self.base) as usize;
-        if off < self.code.len() {
-            let n = (self.code.len() - off).min(PAGE as usize);
-            buf[..n].copy_from_slice(&self.code[off..off + n]);
+        let mem = if self.ctx.is_empty() { &self.code } else { &self.ctx };
+        if off < mem.len() {
+            let n = (mem.len() - off).min(PAGE as usize);
+            buf[..n].copy_from_slice(&mem[off..off + n]);
         }
         fnv1a64(&buf)
     }
@@ -103,18 +107,45 @@ pub fn sources(rom: &Rom, opts: &Options) -> Vec<Src> {
         entries: vec![rom.arm9.entry],
         spec_entries: vec![],
         alt_pages: alt,
+        ctx: rom.arm9.data.clone(),
     });
     if opts.arm7 {
+        // The static part is whatever precedes the autoload data (copied to WRAM / top of main RAM).
+        let (mut code7, mut autos) = (rom.arm7.data.clone(), Vec::new());
+        if let Some(p) = &rom.params7 {
+            let end = p.autoload_start.wrapping_sub(rom.arm7.ram_addr) as usize;
+            if end < code7.len() {
+                code7.truncate(end);
+            }
+            autos = rom.autoloads(true);
+        } else if let Some((n, a)) = find_legacy_autoload(&rom.arm7.data, rom.arm7.ram_addr) {
+            code7.truncate(n);
+            autos = a;
+        }
         v.push(Src {
             cpu7: true,
             name: "arm7".into(),
             base: rom.arm7.ram_addr,
-            code: rom.arm7.data.clone(),
+            code: code7,
             bss: 0,
             entries: vec![rom.arm7.entry],
             spec_entries: vec![],
             alt_pages: vec![],
+            ctx: rom.arm7.data.clone(),
         });
+        for al in autos {
+            v.push(Src {
+                cpu7: true,
+                name: format!("arm7al{:08x}", al.addr),
+                base: al.addr,
+                code: al.data,
+                bss: al.bss,
+                entries: vec![],
+                spec_entries: vec![al.addr],
+                alt_pages: vec![],
+                ctx: Vec::new(),
+            });
+        }
     }
     if opts.overlays {
         for (cpu7, ovs) in [(false, &rom.ov9), (true, &rom.ov7)] {
@@ -141,6 +172,7 @@ pub fn sources(rom: &Rom, opts: &Options) -> Vec<Src> {
                     entries,
                     spec_entries: vec![o.ram_addr],
                     alt_pages: vec![],
+                    ctx: Vec::new(),
                 });
             }
         }
@@ -233,7 +265,7 @@ fn lift_all(srcs: &[Src], opts: &Options, report: &mut Report) -> Vec<Item> {
         let list = &mut ptrs[s.cpu7 as usize];
         for c in s.code.chunks_exact(4) {
             let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-            if matches!(w >> 24, 2) || (w >> 20) == 0x037 {
+            if matches!(w >> 24, 2 | 3) {
                 list.push(w);
             }
         }
@@ -428,19 +460,60 @@ pub fn generate(rom: &Rom, out_dir: &Path, opts: &Options) -> io::Result<Report>
     }
     root.push_str(
         "
+/// Open-addressing index over all chunk tables, built on first use (one per CPU).
+struct Index {
+    shift: u32,
+    slots: Vec<(u64, Option<LiftFn>)>,
+}
+
+#[inline(always)]
+fn mix_key(pc: u32, hash: u64) -> u64 {
+    // non-zero for every real key in practice; 0 marks an empty slot
+    (hash.rotate_left(23) ^ (pc as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1
+}
+
+impl Index {
+    fn build(chunks: &[(u32, u64, Chunk)]) -> Index {
+        let n: usize = chunks.iter().map(|c| c.2.len()).sum();
+        let cap = (n * 2).next_power_of_two().max(16);
+        let shift = 64 - cap.trailing_zeros();
+        let mut slots = vec![(0u64, None); cap];
+        for c in chunks {
+            for &(pc, h, f) in c.2.iter() {
+                let key = mix_key(pc, h);
+                let mut i = (key.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> shift) as usize;
+                while slots[i].0 != 0 && slots[i].0 != key {
+                    i = (i + 1) & (cap - 1);
+                }
+                slots[i] = (key, Some(f));
+            }
+        }
+        Index { shift, slots }
+    }
+    #[inline(always)]
+    fn get(&self, pc: u32, hash: u64) -> Option<LiftFn> {
+        let key = mix_key(pc, hash);
+        let mask = self.slots.len() - 1;
+        let mut i = (key.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> self.shift) as usize;
+        loop {
+            let s = &self.slots[i];
+            if s.0 == key {
+                return s.1;
+            }
+            if s.0 == 0 {
+                return None;
+            }
+            i = (i + 1) & mask;
+        }
+    }
+}
+
+static INDEX: [std::sync::OnceLock<Index>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+
 /// Block lookup by `(pc, page_hash)`; `pc` has bit0 = Thumb.
+#[inline]
 pub fn lookup(arm7: bool, pc: u32, page_hash: u64) -> Option<LiftFn> {
-    let chunks: &[(u32, u64, Chunk)] = if arm7 { &ARM7 } else { &ARM9 };
-    let key = (pc, page_hash);
-    let ci = chunks.partition_point(|c| (c.0, c.1) <= key);
-    if ci == 0 {
-        return None;
-    }
-    let t = chunks[ci - 1].2;
-    match t.binary_search_by(|e| (e.0, e.1).cmp(&key)) {
-        Ok(i) => Some(t[i].2),
-        Err(_) => None,
-    }
+    INDEX[arm7 as usize].get_or_init(|| Index::build(if arm7 { &ARM7 } else { &ARM9 })).get(pc, page_hash)
 }
 ",
     );
@@ -454,12 +527,32 @@ pub fn lookup(arm7: bool, pc: u32, page_hash: u64) -> Option<LiftFn> {
     top.push_str(
         "
 /// Statically recompiled code. Lookup key is `(pc, page_hash)`; `pc` has bit0 = Thumb.
-#[derive(Default, Clone, Copy)]
-pub struct Lifted;
+/// A small direct-mapped cache (also caching misses) sits in front of the full index.
+pub struct Lifted {
+    cache: Box<[std::cell::Cell<(u64, Option<LiftFn>)>]>,
+}
+
+const CACHE_BITS: u32 = 14;
+
+impl Default for Lifted {
+    fn default() -> Self {
+        Lifted { cache: (0..1usize << CACHE_BITS).map(|_| std::cell::Cell::new((0, None))).collect() }
+    }
+}
 
 impl nds::CodeProvider for Lifted {
+    #[inline]
     fn find(&self, cpu: nds::CpuId, pc: u32, page_hash: u64) -> Option<nds::BlockFn> {
-        lookup(cpu == nds::CpuId::Arm7, pc, page_hash)
+        let arm7 = cpu == nds::CpuId::Arm7;
+        let key = mix_key(pc, page_hash) ^ ((arm7 as u64) << 1);
+        let slot = &self.cache[(key.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> (64 - CACHE_BITS)) as usize];
+        let (k, f) = slot.get();
+        if k == key {
+            return f;
+        }
+        let f = lookup(arm7, pc, page_hash);
+        slot.set((key, f));
+        f
     }
 }
 ",
@@ -469,4 +562,19 @@ impl nds::CodeProvider for Lifted {
     report.source_bytes = total_src + root.len() + top.len();
     report.emit_secs = t1.elapsed().as_secs_f64();
     Ok(report)
+}
+
+/// Every `(is_arm7, pc, page_hash)` key the generator would emit (without writing anything).
+pub fn lifted_keys(rom: &Rom, opts: &Options) -> Vec<(bool, u32, u64)> {
+    let srcs = sources(rom, opts);
+    let mut report = Report::default();
+    let items = lift_all(&srcs, opts, &mut report);
+    let mut keys = Vec::new();
+    for it in items.iter().take(opts.max_blocks.unwrap_or(usize::MAX)) {
+        keys.push((it.cpu7, it.spec.pc, it.hash));
+        if let Some(h) = it.alt_hash {
+            keys.push((it.cpu7, it.spec.pc, h));
+        }
+    }
+    keys
 }

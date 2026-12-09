@@ -37,6 +37,8 @@ enum Ev {
 pub struct Shadow {
     bus: *mut Bus,
     log: Vec<Ev>,
+    /// Cycles charged by the CPU side only (the bus adds its own, e.g. DMA/cart stalls).
+    cycles: u64,
 }
 
 macro_rules! bus {
@@ -77,6 +79,7 @@ impl Mem for Shadow {
         unsafe { (*self.bus).access_cost(id, a, is32) }
     }
     fn add_cycles(&mut self, n: u32) {
+        self.cycles += n as u64;
         bus!(self).cycles += n as u64;
     }
     fn set_itcm(&mut self, e: bool, s: u32) {
@@ -94,28 +97,32 @@ struct Replay<'a> {
     bus: &'a Bus,
     log: &'a [Ev],
     pos: usize,
-    fetch: Option<u32>,
+    fetch: u32,
+    fetch_left: u8,
     err: Option<String>,
     cycles: u64,
+    /// `(addr, cost)` of the latest `Mem::cost` query (the interpreter charges a taken branch's target
+    /// fetch inside the branch; lifted code charges it at the start of the next block).
+    last_cost: std::cell::Cell<(u32, u32)>,
 }
 
 impl<'a> Replay<'a> {
     fn rd(&mut self, id: CpuId, a: u32, sz: u8) -> u32 {
-        if self.fetch == Some(a) && (sz == 2 || sz == 4) {
-            self.fetch = None;
-            let w = self.bus.debug_peek32(id, a);
-            return if sz == 2 { w & 0xFFFF } else { w };
-        }
-        match self.log.get(self.pos) {
-            Some(Ev::R(s, ea, v)) if *s == sz && *ea == a => {
+        if let Some(Ev::R(s, ea, v)) = self.log.get(self.pos) {
+            if *s == sz && *ea == a {
                 self.pos += 1;
-                *v
-            }
-            other => {
-                self.err.get_or_insert_with(|| format!("interpreter read{} {:#x}, lifted code did {:?}", sz * 8, a, other));
-                0
+                return *v;
             }
         }
+        // Instruction fetches are not recorded by the lifted code: serve them from memory
+        // (at most one word/halfword for ARM, up to two halfwords for a Thumb BL/BLX pair).
+        if self.fetch_left > 0 && (sz == 2 || sz == 4) && (a == self.fetch || (sz == 2 && a == self.fetch.wrapping_add(2))) {
+            self.fetch_left -= 1;
+            let w = self.bus.debug_peek32(id, a & !3);
+            return if sz == 2 { (w >> ((a & 2) * 8)) & 0xFFFF } else { w };
+        }
+        self.err.get_or_insert_with(|| format!("interpreter read{} {:#x}, lifted code did {:?}", sz * 8, a, self.log.get(self.pos)));
+        0
     }
     fn wr(&mut self, sz: u8, a: u32, v: u32) {
         match self.log.get(self.pos) {
@@ -147,7 +154,9 @@ impl<'a> Mem for Replay<'a> {
         self.wr(4, a, v)
     }
     fn cost(&self, id: CpuId, a: u32, is32: bool) -> u32 {
-        self.bus.access_cost(id, a, is32)
+        let c = self.bus.access_cost(id, a, is32);
+        self.last_cost.set((a, c));
+        c
     }
     fn add_cycles(&mut self, n: u32) {
         self.cycles += n as u64;
@@ -180,6 +189,8 @@ mod gen {
 }
 
 thread_local! {
+    static FRAME: Cell<usize> = const { Cell::new(0) };
+    static FIRST_BAD: Cell<Option<usize>> = const { Cell::new(None) };
     static CUR: Cell<Option<gen::LiftFn>> = const { Cell::new(None) };
     static STATS: RefCell<Stats> = RefCell::new(Stats::default());
 }
@@ -210,19 +221,23 @@ fn trampoline(c: &mut Cpu, bus: &mut Bus) -> u32 {
     let id = c.id;
     let pre = c.clone();
     let start = c.pc_state();
-    let mut sh = Shadow { bus: bus as *mut Bus, log: Vec::new() };
+    let mut sh = Shadow { bus: bus as *mut Bus, log: Vec::new(), cycles: 0 };
     let next = f(c, &mut sh);
+    let lifted_cycles = sh.cycles;
     c.set_pc_state(next);
     let log = std::mem::take(&mut sh.log);
     let after_l = state(c);
     // replay through the interpreter
     let mut c2 = pre.clone();
-    let mut rp = Replay { bus, log: &log, pos: 0, fetch: None, err: None, cycles: 0 };
+    let mut rp = Replay { bus, log: &log, pos: 0, fetch: 0, fetch_left: 0, err: None, cycles: 0, last_cost: Default::default() };
     let mut steps = 0u32;
     let mut best: Option<Vec<(String, u32)>> = None;
     let mut ok = false;
+    let mut last_end = 0u32;
     while steps < 400 {
-        rp.fetch = Some(c2.pc());
+        rp.fetch = c2.pc();
+        last_end = c2.pc() + if c2.cpsr & 0x20 != 0 { 2 } else { 4 };
+        rp.fetch_left = if c2.cpsr & 0x20 != 0 { 2 } else { 1 };
         c2.step(&mut rp);
         steps += 1;
         if rp.err.is_some() || c2.crashed {
@@ -230,11 +245,14 @@ fn trampoline(c: &mut Cpu, bus: &mut Bus) -> u32 {
         }
         if rp.pos == log.len() && c2.pc_state() == next {
             let s = state(&c2);
-            if s == after_l {
-                ok = true;
-                break;
-            }
+            // the interpreter already paid for fetching the branch target; lifted code pays at the next block
+            let (la, lc) = rp.last_cost.get();
+            let target_fetched = (la ^ next) & !3 == 0 && (next & !1) != last_end;
+            let interp_cycles = if target_fetched { rp.cycles - lc as u64 } else { rp.cycles };
+            rp.cycles = interp_cycles;
+            ok = s == after_l && rp.cycles == lifted_cycles;
             best = Some(s);
+            break;
         }
     }
     STATS.with(|s| {
@@ -247,6 +265,9 @@ fn trampoline(c: &mut Cpu, bus: &mut Bus) -> u32 {
         let mut m = String::new();
         if let Some(e) = &rp.err {
             m += &format!("  access mismatch: {e}\n");
+        }
+        if rp.cycles != lifted_cycles {
+            m += &format!("  cycles: lifted {} interpreter {}\n", lifted_cycles, rp.cycles);
         }
         if rp.pos != log.len() {
             m += &format!("  replay consumed {} of {} bus events\n", rp.pos, log.len());
@@ -269,7 +290,12 @@ fn trampoline(c: &mut Cpu, bus: &mut Bus) -> u32 {
         );
         eprintln!("  bus log: {:x?}", &log[..log.len().min(24)]);
         STATS.with(|s| s.borrow_mut().mismatches += 1);
+        if FIRST_BAD.with(|f| f.get()).is_none() {
+            FIRST_BAD.with(|f| f.set(Some(FRAME.with(|x| x.get()))));
+        }
+        eprintln!("  (during frame {})", FRAME.with(|x| x.get()));
         if STATS.with(|s| s.borrow().mismatches) >= 3 {
+            eprintln!("verify: FAILED, divergence-free frames before the first divergence: {}", FIRST_BAD.with(|f| f.get()).unwrap());
             std::process::exit(1);
         }
     }
@@ -296,6 +322,7 @@ fn main() {
     }));
     let t0 = std::time::Instant::now();
     for f in 0..frames {
+        FRAME.with(|x| x.set(f));
         nds.run_frame();
         if f % 30 == 29 {
             let s = STATS.with(|s| format!("{:?}", s.borrow()));
@@ -306,8 +333,10 @@ fn main() {
     let st = STATS.with(|s| format!("{:?}", s.borrow()));
     eprintln!("done: {frames} frames, {st}");
     if s != 0 {
+        eprintln!("verify: FAILED, divergence-free frames before the first divergence: {}", FIRST_BAD.with(|f| f.get()).unwrap_or(0));
         std::process::exit(1);
     }
+    eprintln!("verify: OK, {frames} divergence-free frames; every lifted block execution matched the interpreter (state, bus traffic, cycles)");
 }
 "#;
 
