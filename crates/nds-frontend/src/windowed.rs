@@ -1,0 +1,281 @@
+//! winit + softbuffer window with cpal audio and frame pacing.
+use crate::audio::AudioOut;
+use crate::input::{map_key, window_to_touch, Layout};
+use crate::save::write_save;
+use crate::{FB_H, FB_W, FPS};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+pub struct WindowOpts {
+    pub title: String,
+    /// Initial window scale (default 2).
+    pub scale: u32,
+    pub save_path: Option<PathBuf>,
+    pub no_audio: bool,
+    pub stats: bool,
+    pub fullscreen: bool,
+}
+
+impl Default for WindowOpts {
+    fn default() -> Self {
+        WindowOpts {
+            title: "nds".into(),
+            scale: 2,
+            save_path: None,
+            no_audio: false,
+            stats: false,
+            fullscreen: false,
+        }
+    }
+}
+
+struct App {
+    nds: nds::Nds,
+    opts: WindowOpts,
+    window: Option<Arc<Window>>,
+    surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    ctx: Option<softbuffer::Context<Arc<Window>>>,
+    audio: Option<AudioOut>,
+    keys: u16,
+    mouse: PhysicalPosition<f64>,
+    touching: bool,
+    next_frame: Instant,
+    last_save_check: Instant,
+    stat_t: Instant,
+    stat_frames: u32,
+    abuf: Vec<i16>,
+}
+
+impl App {
+    fn touch(&self) -> Option<(u8, u8)> {
+        if !self.touching {
+            return None;
+        }
+        let w = self.window.as_ref()?;
+        let sz = w.inner_size();
+        let l = Layout::new(sz.width, sz.height);
+        window_to_touch(&l, self.mouse.x, self.mouse.y, false)
+    }
+
+    fn step_frame(&mut self) {
+        self.nds.set_input(self.keys, self.touch());
+        self.nds.run_frame();
+        self.abuf.clear();
+        self.nds.drain_audio(&mut self.abuf);
+        if let Some(a) = &self.audio {
+            a.push(&self.abuf);
+        }
+        self.stat_frames += 1;
+    }
+
+    fn flush_save(&mut self) {
+        if let Some(p) = &self.opts.save_path {
+            if let Some(d) = self.nds.take_save() {
+                write_save(p, &d);
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        let (Some(win), Some(surface)) = (&self.window, &mut self.surface) else { return };
+        let sz = win.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) else {
+            return;
+        };
+        if surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buf) = surface.buffer_mut() else { return };
+        let fb = self.nds.framebuffer();
+        if fb.len() < FB_W * FB_H {
+            return;
+        }
+        let l = Layout::new(sz.width, sz.height);
+        let (ww, wh) = (sz.width as usize, sz.height as usize);
+        buf.fill(0);
+        let (ox, oy, lw, lh) = (l.ox as usize, l.oy as usize, l.w as usize, l.h as usize);
+        let xmap: Vec<u16> =
+            (0..lw).map(|x| ((x as f64 / l.scale) as usize).min(FB_W - 1) as u16).collect();
+        for y in 0..lh.min(wh.saturating_sub(oy)) {
+            let sy = ((y as f64 / l.scale) as usize).min(FB_H - 1);
+            let src = &fb[sy * FB_W..sy * FB_W + FB_W];
+            let dst = &mut buf[(oy + y) * ww + ox..(oy + y) * ww + ww];
+            for (d, &sx) in dst.iter_mut().zip(&xmap) {
+                *d = src[sx as usize] & 0x00FF_FFFF;
+            }
+        }
+        let _ = buf.present();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let s = self.opts.scale.max(1) as f64;
+        let attrs = Window::default_attributes()
+            .with_title(self.opts.title.clone())
+            .with_inner_size(LogicalSize::new(256.0 * s, 384.0 * s))
+            .with_min_inner_size(LogicalSize::new(256.0, 384.0));
+        let win = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                eprintln!("cannot create window: {e}");
+                el.exit();
+                return;
+            }
+        };
+        if self.opts.fullscreen {
+            win.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        let ctx = match softbuffer::Context::new(win.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("softbuffer context: {e}");
+                el.exit();
+                return;
+            }
+        };
+        match softbuffer::Surface::new(&ctx, win.clone()) {
+            Ok(s) => self.surface = Some(s),
+            Err(e) => {
+                eprintln!("softbuffer surface: {e}");
+                el.exit();
+                return;
+            }
+        }
+        self.ctx = Some(ctx);
+        self.window = Some(win);
+        self.next_frame = Instant::now();
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        match ev {
+            WindowEvent::CloseRequested => {
+                self.flush_save();
+                el.exit();
+            }
+            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                let pressed = event.state == ElementState::Pressed;
+                if code == KeyCode::F11 && pressed && !event.repeat {
+                    if let Some(w) = &self.window {
+                        let fs = if w.fullscreen().is_some() {
+                            None
+                        } else {
+                            Some(Fullscreen::Borderless(None))
+                        };
+                        w.set_fullscreen(fs);
+                    }
+                    return;
+                }
+                let bit = map_key(code);
+                if pressed {
+                    self.keys |= bit;
+                } else {
+                    self.keys &= !bit;
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => self.mouse = position,
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if state == ElementState::Pressed {
+                    if let Some(w) = &self.window {
+                        let sz = w.inner_size();
+                        let l = Layout::new(sz.width, sz.height);
+                        self.touching =
+                            window_to_touch(&l, self.mouse.x, self.mouse.y, true).is_some();
+                    }
+                } else {
+                    self.touching = false;
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {}
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_none() {
+            return;
+        }
+        let period = Duration::from_secs_f64(1.0 / FPS);
+        let now = Instant::now();
+        if now >= self.next_frame {
+            // Audio-aware pacing: when the queue is running low, emulate an extra frame.
+            let low = self.audio.as_ref().map(|a| a.queued() < 1100).unwrap_or(false);
+            self.step_frame();
+            self.next_frame += period;
+            if low && now + period < self.next_frame + period {
+                self.step_frame();
+                self.next_frame += period;
+            }
+            // Too far behind (e.g. slow emulation or suspended): resync instead of spiralling.
+            let now2 = Instant::now();
+            if now2 > self.next_frame + Duration::from_millis(100) {
+                self.next_frame = now2;
+            }
+            // Audio queue overfull (clock drift): hold the next frame a little.
+            if let Some(a) = &self.audio {
+                if a.queued() > 6000 {
+                    self.next_frame += period / 2;
+                }
+            }
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+        if now.duration_since(self.last_save_check) >= Duration::from_secs(1) {
+            self.last_save_check = now;
+            self.flush_save();
+        }
+        if now.duration_since(self.stat_t) >= Duration::from_secs(1) {
+            if self.opts.stats {
+                let fps = self.stat_frames as f64 / now.duration_since(self.stat_t).as_secs_f64();
+                eprintln!("{fps:.1} fps");
+            }
+            self.stat_t = now;
+            self.stat_frames = 0;
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.flush_save();
+    }
+}
+
+pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
+    let audio = if opts.no_audio { None } else { AudioOut::new() };
+    let el = EventLoop::new().map_err(|e| e.to_string())?;
+    el.set_control_flow(ControlFlow::Poll);
+    let now = Instant::now();
+    let mut app = App {
+        nds,
+        opts,
+        window: None,
+        surface: None,
+        ctx: None,
+        audio,
+        keys: 0,
+        mouse: PhysicalPosition::new(0.0, 0.0),
+        touching: false,
+        next_frame: now,
+        last_save_check: now,
+        stat_t: now,
+        stat_frames: 0,
+        abuf: Vec::new(),
+    };
+    el.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.flush_save();
+    Ok(())
+}

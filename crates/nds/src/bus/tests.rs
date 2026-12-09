@@ -1,0 +1,474 @@
+//! Bus-level unit tests (no leaf modules are constructed).
+
+use super::*;
+use crate::BlockFn;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const A9: CpuId = CpuId::Arm9;
+const A7: CpuId = CpuId::Arm7;
+
+fn bus() -> Bus {
+    Bus::new_bare(vec![0; 0x1000], None, SaveType::Flash512K)
+}
+
+#[test]
+fn shared_wram_split_between_cpus() {
+    let mut b = bus();
+    // mode 3: ARM7 owns all 32KB, ARM9 sees nothing
+    b.write8(A9, 0x0400_0247, 3);
+    b.write32(A7, 0x0300_0010, 0x1122_3344);
+    assert_eq!(b.read32(A7, 0x0300_8010), 0x1122_3344); // 32KB mirror
+    assert_eq!(b.read32(A9, 0x0300_0010), 0);
+    // mode 1: ARM9 gets the upper half, ARM7 the lower half
+    b.write8(A9, 0x0400_0247, 1);
+    b.write32(A9, 0x0300_0000, 0xAABB_CCDD);
+    assert_eq!(b.read32(A9, 0x0300_4000), 0xAABB_CCDD);
+    assert_eq!(b.read32(A7, 0x0300_0000), 0); // ARM9's write went to the upper half
+    b.write32(A7, 0x0300_0000, 0x5555_5555);
+    assert_eq!(b.read32(A9, 0x0300_0000), 0xAABB_CCDD);
+    // WRAMSTAT visible on ARM7
+    assert_eq!((b.read16(A7, 0x0400_0240) >> 8) as u8, 1);
+    // mode 0: ARM7 falls back to its own 64KB WRAM mirror
+    b.write8(A9, 0x0400_0247, 0);
+    b.write32(A7, 0x0380_0000, 0x0BAD_F00D);
+    assert_eq!(b.read32(A7, 0x0300_0000), 0x0BAD_F00D);
+}
+
+#[test]
+fn tcm_routing_and_cost() {
+    let mut b = bus();
+    b.set_itcm(true, 0x0200_0000);
+    b.set_dtcm(true, 0x027C_0000, 0x4000);
+    b.write32(A9, 0x0000_1000, 0xCAFE_BABE);
+    assert_eq!(b.read32(A9, 0x0100_1000), 0xCAFE_BABE); // ITCM mirrored through its 32MB window
+    b.write16(A9, 0x027C_0100, 0x1234);
+    assert_eq!(b.read16(A9, 0x027C_0100), 0x1234);
+    assert_eq!(b.read16(A9, 0x027C_4100), 0); // outside DTCM window -> main RAM
+    assert!(b.access_cost(A9, 0x0200_0000, true) > b.access_cost(A9, 0x027C_0100, true));
+    b.set_dtcm(false, 0, 0);
+    assert_eq!(b.read16(A9, 0x027C_0100), 0); // now main RAM
+}
+
+#[test]
+fn irq_registers() {
+    let mut b = bus();
+    b.write32(A9, 0x0400_0210, 1 << 3);
+    b.write32(A9, 0x0400_0208, 1);
+    assert!(!b.irq_line(A9));
+    b.raise_irq(0, 3);
+    assert!(b.irq_line(A9) && b.irq_wake(A9));
+    assert!(!b.irq_line(A7));
+    b.write32(A9, 0x0400_0214, 1 << 3); // write-1-to-clear
+    assert!(!b.irq_wake(A9));
+    b.write16(A9, 0x0400_0208, 0);
+    b.raise_irq(0, 3);
+    assert!(b.irq_wake(A9) && !b.irq_line(A9));
+}
+
+#[test]
+fn dma_immediate_modes() {
+    let mut b = bus();
+    for i in 0..16u32 {
+        b.write32(A9, 0x0200_0000 + i * 4, 0x100 + i);
+    }
+    // 8 words, src++ dst++ , IRQ
+    b.write32(A9, 0x0400_00B0, 0x0200_0000);
+    b.write32(A9, 0x0400_00B4, 0x0200_1000);
+    b.write32(A9, 0x0400_00B8, 0x8000_0000 | 0x4000_0000 | 0x0400_0000 | 8);
+    assert_eq!(b.read32(A9, 0x0200_1000 + 7 * 4), 0x107);
+    assert_eq!(b.read32(A9, 0x0200_1000 + 8 * 4), 0);
+    assert_eq!(b.read32(A9, 0x0400_00B8) >> 31, 0); // enable cleared
+    assert!(b.iflag[0] & (1 << 8) != 0);
+    // 16-bit, dest fixed, src decrementing
+    b.write32(A9, 0x0400_00BC, 0x0200_0008);
+    b.write32(A9, 0x0400_00C0, 0x0200_2000);
+    b.write32(A9, 0x0400_00C4, 0x8000_0000 | (2 << 21) | (1 << 23) | 3);
+    // reads 0x108,0x108->0x0200_0008 (halfword 0x0108), then 0x0200_0006, 0x0200_0004
+    assert_eq!(b.read16(A9, 0x0200_2000), 0x0100 + 1); // last halfword written = [0x0200_0004]
+    // ARM7 channel with 14-bit count where 0 = 0x4000
+    assert_eq!(Bus::dma_count(1, 0, 0), 0x4000);
+    assert_eq!(Bus::dma_count(1, 3, 0), 0x10000);
+    assert_eq!(Bus::dma_count(0, 2, 0), 0x20_0000);
+}
+
+#[test]
+fn dma_hblank_repeat_and_reload() {
+    let mut b = bus();
+    for i in 0..8u32 {
+        b.write16(A9, 0x0200_0000 + i * 2, 0x10 + i as u16);
+    }
+    // 2 halfwords per hblank, repeat, dest increment+reload (mode 3), timing hblank
+    let sad = 0x0400_00D4;
+    b.write32(A9, sad, 0x0200_0000);
+    b.write32(A9, sad + 4, 0x0200_3000);
+    b.write32(A9, sad + 8, 0x8000_0000 | (2 << 27) | (1 << 25) | (3 << 21) | 2);
+    b.dma_trigger(0, 2);
+    assert_eq!(b.read16(A9, 0x0200_3000), 0x10);
+    assert_eq!(b.read16(A9, 0x0200_3002), 0x11);
+    b.dma_trigger(0, 2);
+    // second trigger continues reading the source, destination reloaded
+    assert_eq!(b.read16(A9, 0x0200_3000), 0x12);
+    assert_eq!(b.read32(A9, sad + 8) >> 31, 1);
+    // vblank-timed ones are not started by hblank
+    b.dma_trigger(0, 1);
+    assert_eq!(b.read16(A9, 0x0200_3000), 0x12);
+}
+
+#[test]
+fn timers_overflow_cascade_and_irq() {
+    let mut b = bus();
+    // timer0: reload 0xFFF0, prescaler 1, IRQ ; timer1: cascade, reload 0xFFFE, IRQ
+    b.write32(A9, 0x0400_0100, 0xFFF0 | ((0x80 | 0x40) << 16));
+    b.write32(A9, 0x0400_0104, 0xFFFE | ((0x80 | 0x40 | 0x04) << 16));
+    b.cycles = 20 * 2; // 20 timer ticks
+    assert_eq!(b.read16(A9, 0x0400_0100), 0xFFF4);
+    assert!(b.iflag[0] & (1 << 3) != 0);
+    assert_eq!(b.read16(A9, 0x0400_0104), 0xFFFF); // incremented once by cascade
+    assert_eq!(b.iflag[0] & (1 << 4), 0);
+    b.cycles += 16 * 2 * 2; // two more overflows -> timer1 overflows once and reloads
+    let _ = b.read16(A9, 0x0400_0100);
+    assert!(b.iflag[0] & (1 << 4) != 0);
+    // next event is predicted
+    let t = b.next_event_time();
+    assert!(t > b.cycles);
+}
+
+#[test]
+fn timer_prescaler_64() {
+    let mut b = bus();
+    b.write32(A7, 0x0400_0108, 0x0000 | ((0x80 | 0x01) << 16)); // timer2, F/64
+    b.cycles = 2 * 64 * 100 + 5;
+    assert_eq!(b.read16(A7, 0x0400_0108), 100);
+    b.write16(A7, 0x0400_010A, 0); // stop
+    b.cycles += 100000;
+    assert_eq!(b.read16(A7, 0x0400_0108), 100);
+}
+
+#[test]
+fn ipc_fifo_semantics() {
+    let mut b = bus();
+    // ARM9 and ARM7 enable their FIFOs; ARM7 wants "recv not empty" IRQ, ARM9 "send empty" IRQ
+    b.write16(A9, 0x0400_0184, 0x8000 | 0x0004);
+    b.write16(A7, 0x0400_0184, 0x8000 | 0x0400);
+    assert!(b.iflag[0] & (1 << 17) != 0, "send-empty irq when enabling on empty fifo");
+    b.iflag[0] = 0;
+    b.write32(A9, 0x0400_0188, 0xDEAD_0001);
+    b.write32(A9, 0x0400_0188, 0xDEAD_0002);
+    assert!(b.iflag[1] & (1 << 18) != 0);
+    assert_eq!(b.read16(A9, 0x0400_0184) & 3, 0); // neither empty nor full
+    assert_eq!(b.read16(A7, 0x0400_0184) & 0x300, 0);
+    assert_eq!(b.read32(A7, 0x0410_0000), 0xDEAD_0001);
+    assert_eq!(b.iflag[0] & (1 << 17), 0);
+    assert_eq!(b.read32(A7, 0x0410_0000), 0xDEAD_0002);
+    assert!(b.iflag[0] & (1 << 17) != 0, "sender notified when drained");
+    // empty read sets error and repeats the last value
+    assert_eq!(b.read32(A7, 0x0410_0000), 0xDEAD_0002);
+    assert!(b.read16(A7, 0x0400_0184) & 0x4000 != 0);
+    b.write16(A7, 0x0400_0184, 0x8000 | 0x0400 | 0x4000);
+    assert!(b.read16(A7, 0x0400_0184) & 0x4000 == 0);
+    // overflow: 16 entries then error
+    for i in 0..17 {
+        b.write32(A9, 0x0400_0188, i);
+    }
+    assert!(b.read16(A9, 0x0400_0184) & 0x4002 == 0x4002);
+    // send-clear empties it
+    b.write16(A9, 0x0400_0184, 0x8000 | 0x0008 | 0x4000);
+    assert!(b.read16(A9, 0x0400_0184) & 1 != 0);
+}
+
+#[test]
+fn ipcsync() {
+    let mut b = bus();
+    b.write16(A7, 0x0400_0180, 0x4000); // ARM7 enables sync irq
+    b.write16(A9, 0x0400_0180, 0x0500 | 0x2000);
+    assert_eq!(b.read16(A7, 0x0400_0180) & 0xF, 5);
+    assert_eq!((b.read16(A9, 0x0400_0180) >> 8) & 0xF, 5);
+    assert!(b.iflag[1] & (1 << 16) != 0);
+    assert_eq!(b.iflag[0] & (1 << 16), 0);
+}
+
+#[test]
+fn hardware_divider_and_sqrt() {
+    let mut b = bus();
+    b.write32(A9, 0x0400_0280, 0); // 32/32
+    b.write32(A9, 0x0400_0290, (-100i32) as u32);
+    b.write32(A9, 0x0400_0298, 7);
+    assert_eq!(b.read32(A9, 0x0400_02A0) as i32, -14);
+    assert_eq!(b.read32(A9, 0x0400_02A8) as i32, -2);
+    assert_eq!(b.read16(A9, 0x0400_0280) & 0x4000, 0);
+    // 64/32
+    b.write32(A9, 0x0400_0280, 1);
+    b.write32(A9, 0x0400_0290, 0);
+    b.write32(A9, 0x0400_0294, 1); // 2^32
+    b.write32(A9, 0x0400_0298, 3);
+    assert_eq!(b.read32(A9, 0x0400_02A0), 0x5555_5555);
+    assert_eq!(b.read32(A9, 0x0400_02A4), 0);
+    assert_eq!(b.read32(A9, 0x0400_02A8), 1);
+    // div by zero flag
+    b.write32(A9, 0x0400_0298, 0);
+    assert!(b.read16(A9, 0x0400_0280) & 0x4000 != 0);
+    // sqrt
+    b.write32(A9, 0x0400_02B0, 1);
+    b.write32(A9, 0x0400_02B8, 0xFFFF_FFFF);
+    b.write32(A9, 0x0400_02BC, 0xFFFF_FFFF);
+    assert_eq!(b.read32(A9, 0x0400_02B4), 0xFFFF_FFFF);
+    b.write32(A9, 0x0400_02B0, 0);
+    b.write32(A9, 0x0400_02B8, 1_000_000);
+    assert_eq!(b.read32(A9, 0x0400_02B4), 1000);
+}
+
+#[test]
+fn keys_and_extkeys() {
+    let mut b = bus();
+    b.set_input(0x305 | 0x800, Some((10, 20)));
+    let k = b.read16(A9, 0x0400_0130);
+    assert_eq!(k & 0x3FF, !0x305u16 & 0x3FF);
+    let e = b.read16(A7, 0x0400_0136);
+    assert_eq!(e & 1, 1); // X not pressed
+    assert_eq!(e & 2, 0); // Y pressed
+    assert_eq!(e & 8, 0); // pen down
+    b.set_input(0, None);
+    assert_eq!(b.read16(A7, 0x0400_0136) & 0xB, 0xB);
+}
+
+#[test]
+fn dispstat_and_vcount_compare() {
+    let mut b = bus();
+    b.write16(A9, 0x0400_0004, 0x38 | (100 << 8));
+    assert_eq!((b.read16(A9, 0x0400_0004) >> 8) & 0xFF, 100);
+    assert_eq!(b.read16(A9, 0x0400_0004) & 0x38, 0x38);
+    b.write16(A9, 0x0400_0004, 0x38 | 0x80 | (3 << 8)); // compare = 0x103
+    assert_eq!(b.vc_cmp[0], 0x103);
+    assert_eq!(b.vc_cmp[1], 0);
+    // run the scanline machine from line 262 up to line 192
+    b.write16(A9, 0x0400_0004, 0x28 | (5 << 8));
+    let mut flagged_vcount = false;
+    let mut vblank_seen = false;
+    for _ in 0..1000 {
+        let t = b.next_event_time();
+        b.process_events(t);
+        if b.vcount == 5 && b.iflag[0] & 4 != 0 {
+            flagged_vcount = true;
+        }
+        if b.vcount == 192 {
+            vblank_seen = b.iflag[0] & 1 != 0 && b.frame_done;
+            break;
+        }
+    }
+    assert!(flagged_vcount && vblank_seen);
+    assert_eq!(b.read16(A9, 0x0400_0006), 192);
+    assert!(b.read16(A9, 0x0400_0004) & 1 != 0); // vblank flag
+}
+
+#[test]
+fn save_chip_through_auxspi() {
+    let mut b = bus();
+    b.write16(A9, 0x0400_01A0, 0xE000 | 0x40); // enable, SPI mode, irq, hold
+    b.write8(A9, 0x0400_01A2, 0x9F);
+    b.write8(A9, 0x0400_01A2, 0);
+    assert_eq!(b.read8(A9, 0x0400_01A2), 0x20);
+    b.write16(A9, 0x0400_01A0, 0xE000); // no hold: last byte
+    b.write8(A9, 0x0400_01A2, 0);
+    assert_eq!(b.read8(A9, 0x0400_01A2), 0x40);
+    // write enable + page write, then verify take_save
+    let tx = |b: &mut Bus, bytes: &[u8]| {
+        for (i, x) in bytes.iter().enumerate() {
+            b.write16(A9, 0x0400_01A0, 0xA000 | if i + 1 < bytes.len() { 0x40 } else { 0 });
+            b.write8(A9, 0x0400_01A2, *x);
+        }
+    };
+    tx(&mut b, &[0x06]);
+    tx(&mut b, &[0x0A, 0, 0, 0, 0x42]);
+    let s = b.take_save().expect("dirty");
+    assert_eq!(s[0], 0x42);
+    assert!(b.take_save().is_none());
+}
+
+#[test]
+fn rom_read_via_registers_and_cart_dma() {
+    let mut rom = vec![0u8; 0x20000];
+    for (i, x) in rom.iter_mut().enumerate() {
+        *x = (i * 7 + 3) as u8;
+    }
+    let mut b = Bus::new_bare(rom.clone(), None, SaveType::Flash512K);
+    b.write16(A9, 0x0400_01A0, 0x8000);
+    // command B7 at 0x9000
+    for (i, x) in [0xB7u8, 0, 0, 0x90, 0, 0, 0, 0].iter().enumerate() {
+        b.write8(A9, 0x0400_01A8 + i as u32, *x);
+    }
+    // DMA3: ROMDATA -> main RAM, 0x80 words, cart timing, src fixed
+    b.write32(A9, 0x0400_00D4, 0x0410_0010);
+    b.write32(A9, 0x0400_00D8, 0x0200_8000);
+    b.write32(A9, 0x0400_00DC, 0x8000_0000 | (5 << 27) | (1 << 26) | (2 << 23) | 0x80);
+    // start: 0x200 byte block
+    b.write32(A9, 0x0400_01A4, 0x8000_0000 | (1 << 24));
+    for i in 0..0x80u32 {
+        assert_eq!(b.read32(A9, 0x0200_8000 + i * 4), u32::from_le_bytes([rom[0x9000 + i as usize * 4], rom[0x9001 + i as usize * 4], rom[0x9002 + i as usize * 4], rom[0x9003 + i as usize * 4]]), "word {i}");
+    }
+    assert_eq!(b.read32(A9, 0x0400_01A4) >> 31, 0);
+    // chip id command with CPU polling of ROMDATA
+    for (i, x) in [0x90u8, 0, 0, 0, 0, 0, 0, 0].iter().enumerate() {
+        b.write8(A9, 0x0400_01A8 + i as u32, *x);
+    }
+    b.write32(A9, 0x0400_01A4, 0x8000_0000 | (7 << 24));
+    assert!(b.read32(A9, 0x0400_01A4) & (1 << 23) != 0);
+    assert_eq!(b.read32(A9, 0x0410_0010), 0x0000_00C2);
+    assert_eq!(b.read32(A9, 0x0400_01A4) & (1 << 31), 0);
+}
+
+struct Recorder(Rc<RefCell<Vec<(u32, u64)>>>);
+impl CodeProvider for Recorder {
+    fn find(&self, _cpu: CpuId, pc: u32, page_hash: u64) -> Option<BlockFn> {
+        self.0.borrow_mut().push((pc, page_hash));
+        None
+    }
+}
+
+#[test]
+fn page_hash_tracks_writes_by_any_master() {
+    let mut b = bus();
+    let log = Rc::new(RefCell::new(vec![]));
+    b.set_provider(Some(Box::new(Recorder(log.clone()))));
+    b.write32(A9, 0x0200_1000, 0x1234_5678);
+    b.provider_find(A9, 0x0200_1004);
+    b.provider_find(A9, 0x0200_1abc);
+    b.write32(A7, 0x0200_1ff0, 1); // other master, same page
+    b.provider_find(A9, 0x0200_1004);
+    // DMA write into the same page
+    b.write32(A9, 0x0200_0000, 0x77);
+    b.write32(A9, 0x0400_00B0, 0x0200_0000);
+    b.write32(A9, 0x0400_00B4, 0x0200_1100);
+    b.write32(A9, 0x0400_00B8, 0x8400_0001);
+    b.provider_find(A9, 0x0200_1004);
+    b.provider_find(A9, 0x0200_2004); // different page: other hash
+    let l = log.borrow();
+    assert_eq!(l[0].1, l[1].1);
+    assert_ne!(l[1].1, l[2].1);
+    assert_ne!(l[2].1, l[3].1);
+    assert_ne!(l[3].1, l[4].1);
+    assert_eq!(l[0].1, page_hash(&{
+        let mut p = vec![0u8; 4096];
+        p[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        p
+    }));
+    drop(l);
+    // pcs in TCM / VRAM are never offered to the provider
+    b.set_itcm(true, 0x0200_0000);
+    let n = log.borrow().len();
+    assert!(b.provider_find(A9, 0x0000_0100).is_none());
+    assert!(b.provider_find(A9, 0x0600_0000).is_none());
+    assert_eq!(log.borrow().len(), n);
+}
+
+#[test]
+fn direct_boot_layout() {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x0C..0x10].copy_from_slice(b"TEST");
+    let put = |rom: &mut Vec<u8>, o: usize, v: u32| rom[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut rom, 0x20, 0x4000);
+    put(&mut rom, 0x24, 0x0200_0000);
+    put(&mut rom, 0x28, 0x0200_0000);
+    put(&mut rom, 0x2C, 0x100);
+    put(&mut rom, 0x30, 0x5000);
+    put(&mut rom, 0x34, 0x0238_0000);
+    put(&mut rom, 0x38, 0x0238_0000);
+    put(&mut rom, 0x3C, 0x80);
+    rom[0x4000] = 0xAA;
+    rom[0x40FF] = 0xBB;
+    rom[0x5000] = 0xCC;
+    let mut b = Bus::new_bare(rom, None, SaveType::Flash512K);
+    let info = b.direct_boot();
+    assert_eq!((info.arm9_entry, info.arm7_entry), (0x0200_0000, 0x0238_0000));
+    assert_eq!(b.read8(A9, 0x0200_0000), 0xAA);
+    assert_eq!(b.read8(A9, 0x0200_00FF), 0xBB);
+    assert_eq!(b.read8(A7, 0x0238_0000), 0xCC);
+    assert_eq!(&b.debug_peek_bytes(A9, 0x027F_FE0C, 4), b"TEST");
+    assert_eq!(b.read32(A9, 0x027F_F800), b.cart.chip_id);
+    // touch calibration made it to the user-settings copy
+    let adc1 = b.read16(A9, 0x027F_FC80 + 0x58);
+    assert_eq!(adc1, spi::CAL_ADC1.0);
+    assert_eq!(b.read16(A9, 0x027F_FC40), 1);
+}
+
+/// Boots a real ROM for a number of frames and dumps the framebuffer (PPM) to /tmp.
+/// `NDS_ROM=path NDS_FRAMES=n cargo test -p nds boot_real_rom -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn boot_real_rom() {
+    let path = std::env::var("NDS_ROM").unwrap_or_else(|_| {
+        "/mnt/library/games/The Legend of Zelda/Phantom Hourglass/DS/USA/The_Legend_of_Zelda_Phantom_Hourglass_USA_NDS-iND.nds".into()
+    });
+    let Ok(rom) = std::fs::read(&path) else {
+        eprintln!("rom missing, skipping");
+        return;
+    };
+    let frames: usize = std::env::var("NDS_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let mut nds = crate::Nds::new(rom, None);
+    for f in 0..frames {
+        nds.run_frame();
+        if let Some(n) = std::env::var("NDS_DUMP_EVERY").ok().and_then(|v| v.parse::<usize>().ok()) {
+            if f % n == 0 {
+                let mut ppm = format!("P6\n256 384\n255\n").into_bytes();
+                for p in nds.framebuffer() {
+                    ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+                }
+                std::fs::write(format!("/tmp/f_{f:05}.ppm"), ppm).unwrap();
+            }
+        }
+        if f % 30 == 0 {
+            eprintln!("frame {f}: pc9={:08x} pc7={:08x} irq9={:x?} irq7={:x?}", nds.debug_pc(A9), nds.debug_pc(A7), nds.debug_irq(A9), nds.debug_irq(A7));
+        }
+    }
+    let mut audio = Vec::new();
+    nds.drain_audio(&mut audio);
+    eprintln!("audio: {} samples, peak {}", audio.len(), audio.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+    let fb = nds.framebuffer();
+    let mut ppm = format!("P6\n256 384\n255\n").into_bytes();
+    for p in fb {
+        ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    std::fs::write("/tmp/nds_frame.ppm", ppm).unwrap();
+}
+
+#[test]
+#[ignore]
+fn debug_state() {
+    let path = std::env::var("NDS_ROM").unwrap_or("/mnt/library/games/The Legend of Zelda/Phantom Hourglass/DS/USA/The_Legend_of_Zelda_Phantom_Hourglass_USA_NDS-iND.nds".into());
+    let Ok(rom) = std::fs::read(path) else { return };
+    let mut nds = crate::Nds::new(rom, None);
+    for _ in 0..std::env::var("NDS_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(600) {
+        nds.run_frame();
+    }
+    let b = &mut nds.bus;
+    for i in 0..4 { let d = b.dma[0][i]; eprintln!("dma{i} sad={:08x} dad={:08x} cnt={:08x} icnt={:x}", d.sad, d.dad, d.cnt, d.icnt); }
+    eprintln!("ie={:x} if={:x} ime={:x}", b.ie[0], b.iflag[0], b.ime[0]);
+    let g = b.gpu3d.as_mut().unwrap();
+    eprintln!("gxstat={:08x} {:?} busy={}", g.read_reg(0x0400_0600, 4), g.fifo_state(), g.busy());
+    eprintln!("flag={:x} ptr={:x} pc={:x} halted={}", nds.debug_peek32(A9, 0x27e0374), nds.debug_peek32(A9, 0x27e0378), nds.arm9.pc(), nds.arm9.halted);
+}
+
+#[test]
+#[ignore]
+fn debug_slices() {
+    let path = std::env::var("NDS_ROM").unwrap_or("/mnt/library/games/The Legend of Zelda/Phantom Hourglass/DS/USA/The_Legend_of_Zelda_Phantom_Hourglass_USA_NDS-iND.nds".into());
+    let Ok(rom) = std::fs::read(path) else { return };
+    let mut nds = crate::Nds::new(rom, None);
+    let lo: u64 = std::env::var("T_LO").ok().and_then(|v| v.parse().ok()).unwrap_or(442_205_000);
+    let hi: u64 = std::env::var("T_HI").ok().and_then(|v| v.parse().ok()).unwrap_or(442_209_000);
+    while nds.debug_cycles().0 < lo {
+        nds.run_slice();
+    }
+    let log = Rc::new(RefCell::new(Vec::<(u32, u32)>::new()));
+    let l2 = log.clone();
+    nds.bus.trace = Some(Box::new(move |c, pc, _r, _| {
+        l2.borrow_mut().push((c as u32, pc));
+    }));
+    while nds.debug_cycles().0 < hi {
+        log.borrow_mut().clear();
+        nds.run_slice();
+        let l = log.borrow();
+        let s: Vec<String> = l.iter().filter(|x| x.0 == 0).map(|x| format!("{:x}", x.1)).collect();
+        eprintln!("T{} irq9={:x?} | {}", nds.debug_cycles().0, nds.debug_irq(A9), s.join(" "));
+    }
+}

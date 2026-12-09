@@ -1,35 +1,582 @@
 //! 3D geometry + rasterizer. Owner: GPU3D. See docs/DESIGN.md.
-//! CONTRACT with SYS (fixed signatures; GPU3D implements bodies, keep them):
+//!
+//! API (as wired by SYS):
+//! - `read_reg/write_reg(addr, size, val)`: absolute addresses, DISP3DCNT (0x04000060), 0x04000320..=0x040006FF
+//!   (GXSTAT, counters, results, clear/fog/toon/edge registers). Writes to 0x04000400..=0x0400043F and
+//!   0x04000440..=0x040005FF are forwarded to `gx_fifo_write` / `gx_cmd_port` as a convenience.
+//! - `gx_fifo_write(word)`: packed command words (4 commands per word, parameters following).
+//! - `gx_cmd_port(cmd, param)`: direct ports.
+//! - `step(units)`: advance the geometry engine by ARM9 cycles; returns true when SYS should re-check `fifo_state`.
+//! - `fifo_state()`: GXSTAT bit25/26 equivalents + DMA request (FIFO less than half full).
+//! - `vblank_start(tex)`: at line 192; if SWAP_BUFFERS was executed, the pending geometry is rasterized now and
+//!   the geometry engine (stalled by the swap) resumes.
+//! - `line(y)`: rendered scanline of the last swapped frame, 0xAARRGGBB, alpha 0 = empty.
+//! - `busy()`: geometry engine busy flag (GXSTAT bit27).
+//! GXSTAT bits 30-31 (IRQ mode) are readable through `read_reg(0x04000600, 4)`; SYS raises the IRQ.
+//! Contract additions: none.
 use crate::iface::TexMem;
+use std::collections::VecDeque;
+
+mod geom;
+mod raster;
+mod tex;
+
+use geom::{param_count, GeoBuf, Mat, Vtx, IDENT};
+use raster::{Raster, RenderRegs};
+use tex::TexSnap;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct FifoState {
-    /// GXSTAT bit26 (fifo < half full) and bit27 (empty); SYS raises the GXFIFO IRQ per GXSTAT bits 30-31 using these, and triggers DMA mode 7 (GX FIFO) when `dma_request`.
+    /// GXSTAT bit25 (fifo < half full) and bit26 (empty); SYS raises the GXFIFO IRQ per GXSTAT bits 30-31 using these, and triggers DMA mode 7 (GX FIFO) when `dma_request`.
     pub less_than_half: bool,
     pub empty: bool,
     pub dma_request: bool,
 }
 
 pub struct Gpu3d {
-    // ... private
+    io: Vec<u8>,
+    queue: VecDeque<(u8, u32)>,
+    pk_word: u32,
+    pk_idx: u32,
+    pk_cmd: u8,
+    pk_need: usize,
+    params: [u32; 32],
+    nparams: usize,
+    wait: i64,
+    frac: u64,
+    swap_wait: bool,
+    swap_param: u32,
+
+    mode: u8,
+    proj: Mat,
+    pos: Mat,
+    vecm: Mat,
+    texm: Mat,
+    clip: Mat,
+    clip_dirty: bool,
+    proj_stack: Mat,
+    proj_sp: u8,
+    tex_stack: Mat,
+    tex_sp: u8,
+    stack_pos: [Mat; 32],
+    stack_vec: [Mat; 32],
+    sp: u8,
+    mtx_err: bool,
+
+    vx: i32,
+    vy: i32,
+    vz: i32,
+    color: [i32; 3],
+    tex_s: i32,
+    tex_t: i32,
+    normal_t: [i32; 3],
+    diffuse: [i32; 3],
+    ambient: [i32; 3],
+    spec: [i32; 3],
+    emis: [i32; 3],
+    shin_en: bool,
+    shin: [u8; 128],
+    light_vec: [[i32; 3]; 4],
+    light_col: [[i32; 3]; 4],
+    pend_attr: u32,
+    cur_attr: u32,
+    teximg: u32,
+    pltt: u32,
+    begun: bool,
+    ptype: u8,
+    vcount: u32,
+    vbuf: [Vtx; 4],
+    vp: [u32; 4],
+
+    pos_result: [i32; 4],
+    vec_result: [i16; 3],
+    box_result: bool,
+
+    geo: GeoBuf,
+    raster: Raster,
+    snap: TexSnap,
+    front: Vec<[u32; 256]>,
 }
 
 impl Gpu3d {
-    pub fn new() -> Self { todo!() }
-    /// Registers: absolute addresses 0x04000060 (DISP3DCNT), 0x04000320..=0x040003FF (RDLINES, EDGE_COLOR, ALPHA_TEST_REF, CLEAR_COLOR, CLEAR_DEPTH, CLRIMAGE_OFFSET, FOG_*, TOON_TABLE, ...), 0x04000600 (GXSTAT), 0x04000604.. (POLY/VTX counts), 0x04000620..0x040006A4 (POS_RESULT, VEC_RESULT, CLIPMTX_RESULT, VECMTX_RESULT). `addr` absolute; 1/2/4 bytes.
-    pub fn read_reg(&mut self, addr: u32, size: u8) -> u32 { todo!() }
-    pub fn write_reg(&mut self, addr: u32, size: u8, val: u32) { todo!() }
-    /// Packed command word written to 0x04000400..=0x0400043F.
-    pub fn gx_fifo_write(&mut self, word: u32) { todo!() }
-    /// Direct command port 0x04000440..=0x040005FF: cmd = ((addr - 0x04000400) >> 2) as the GX command id (e.g. 0x40 BEGIN_VTXS), param = written word.
-    pub fn gx_cmd_port(&mut self, cmd: u8, param: u32) { todo!() }
-    /// Advance geometry engine by `units` ARM9 cycles (consumes FIFO). Returns true if SYS must re-check `fifo_state`.
-    pub fn step(&mut self, units: u64) -> bool { todo!() }
-    pub fn fifo_state(&self) -> FifoState { todo!() }
-    /// SYS calls this at the first line of vblank (line 192). If SWAP_BUFFERS was executed, the geometry buffer is rasterized now (lazily is fine) into the frame buffer displayed during the next frame.
-    pub fn vblank_start(&mut self, tex: &dyn TexMem) { todo!() }
-    /// Rendered line of the last swapped frame, 256 px 0xAARRGGBB (8-bit alpha, 0 = transparent / clear plane with alpha 0). `line` 0..191. Honors DISP3DCNT enable.
-    pub fn line(&self, line: u32) -> &[u32; 256] { todo!() }
-    /// GXSTAT geometry busy / IRQ-needed for swap (GXSTAT bit 27/ "geometry engine busy").
-    pub fn busy(&self) -> bool { todo!() }
+    pub fn new() -> Self {
+        let mut g = Gpu3d {
+            io: vec![0; 0x700],
+            queue: VecDeque::with_capacity(512),
+            pk_word: 0,
+            pk_idx: 4,
+            pk_cmd: 0,
+            pk_need: 0,
+            params: [0; 32],
+            nparams: 0,
+            wait: 0,
+            frac: 0,
+            swap_wait: false,
+            swap_param: 0,
+            mode: 0,
+            proj: IDENT,
+            pos: IDENT,
+            vecm: IDENT,
+            texm: IDENT,
+            clip: IDENT,
+            clip_dirty: false,
+            proj_stack: IDENT,
+            proj_sp: 0,
+            tex_stack: IDENT,
+            tex_sp: 0,
+            stack_pos: [IDENT; 32],
+            stack_vec: [IDENT; 32],
+            sp: 0,
+            mtx_err: false,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            color: [31; 3],
+            tex_s: 0,
+            tex_t: 0,
+            normal_t: [0; 3],
+            diffuse: [0; 3],
+            ambient: [0; 3],
+            spec: [0; 3],
+            emis: [0; 3],
+            shin_en: false,
+            shin: [0; 128],
+            light_vec: [[0; 3]; 4],
+            light_col: [[0; 3]; 4],
+            pend_attr: 0,
+            cur_attr: 0,
+            teximg: 0,
+            pltt: 0,
+            begun: false,
+            ptype: 0,
+            vcount: 0,
+            vbuf: [Vtx::default(); 4],
+            vp: [0, 0, 255, 191],
+            pos_result: [0; 4],
+            vec_result: [0; 3],
+            box_result: false,
+            geo: GeoBuf::default(),
+            raster: Raster::new(),
+            snap: TexSnap::new(),
+            front: vec![[0u32; 256]; 192],
+        };
+        g.io[0x340] = 0;
+        g
+    }
+
+    // ---- registers ----
+
+    fn fifo_count(&self) -> usize {
+        self.queue.len().saturating_sub(4).min(256)
+    }
+
+    fn gxstat(&self) -> u32 {
+        let c = self.fifo_count() as u32;
+        let mut v = 0u32;
+        v |= (self.box_result as u32) << 1;
+        v |= (self.sp as u32 & 31) << 8;
+        v |= (self.proj_sp as u32) << 13;
+        v |= (self.mtx_err as u32) << 15;
+        v |= c << 16;
+        v |= ((c < 128) as u32) << 25;
+        v |= ((c == 0) as u32) << 26;
+        v |= (self.busy() as u32) << 27;
+        v |= ((self.io[0x603] >> 6) as u32 & 3) << 30;
+        v
+    }
+
+    fn rd32(&mut self, a: u32) -> u32 {
+        let o = (a - 0x0400_0000) as usize;
+        match o {
+            0x320 => 0,
+            0x600 => self.gxstat(),
+            0x604 => self.geo.polys.len() as u32,
+            0x606 => self.geo.verts.len() as u32,
+            0x620..=0x62F => self.pos_result[(o - 0x620) / 4] as u32,
+            0x630 => self.vec_result[0] as u16 as u32 | ((self.vec_result[1] as u16 as u32) << 16),
+            0x634 => self.vec_result[2] as u16 as u32,
+            0x640..=0x67F => {
+                let m = self.clipmtx();
+                m[(o - 0x640) / 4] as u32
+            }
+            0x680..=0x6A3 => {
+                let j = (o - 0x680) / 4;
+                self.vecm[(j / 3) * 4 + j % 3] as u32
+            }
+            _ => {
+                if o + 4 <= self.io.len() {
+                    u32::from_le_bytes([self.io[o], self.io[o + 1], self.io[o + 2], self.io[o + 3]])
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    pub fn read_reg(&mut self, addr: u32, size: u8) -> u32 {
+        let w = self.rd32(addr & !3);
+        let sh = (addr & 3) * 8;
+        match size {
+            1 => (w >> sh) & 0xFF,
+            2 => (w >> sh) & 0xFFFF,
+            _ => w,
+        }
+    }
+
+    fn write_byte(&mut self, addr: u32, v: u8) {
+        let o = (addr - 0x0400_0000) as usize;
+        match o {
+            0x61 => {
+                let sticky = self.io[0x61] & 0x30 & !v;
+                self.io[0x61] = (v & 0x4F) | sticky;
+            }
+            0x600..=0x603 => {
+                if o == 0x601 && v & 0x80 != 0 {
+                    self.mtx_err = false;
+                }
+                if o == 0x603 {
+                    self.io[0x603] = v & 0xC0;
+                }
+            }
+            0x604..=0x6FF => {}
+            0x320..=0x32F => {}
+            _ => {
+                if o < self.io.len() {
+                    self.io[o] = v;
+                }
+            }
+        }
+    }
+
+    pub fn write_reg(&mut self, addr: u32, size: u8, val: u32) {
+        if (0x0400_0400..0x0400_0440).contains(&addr) {
+            self.gx_fifo_write(val);
+            return;
+        }
+        if (0x0400_0440..0x0400_0600).contains(&addr) {
+            self.gx_cmd_port(((addr - 0x0400_0400) >> 2) as u8, val);
+            return;
+        }
+        for i in 0..size as u32 {
+            self.write_byte(addr + i, (val >> (8 * i)) as u8);
+        }
+    }
+
+    // ---- command FIFO ----
+
+    fn push_entry(&mut self, cmd: u8, param: u32) {
+        if self.queue.len() >= 260 && !self.swap_wait {
+            // Real hardware stalls the writer; we drain instantly instead.
+            while self.queue.len() >= 256 {
+                let (c, p) = self.queue.pop_front().unwrap();
+                self.exec_entry(c, p);
+                self.wait = 0;
+                if self.swap_wait {
+                    break;
+                }
+            }
+        }
+        self.queue.push_back((cmd, param));
+    }
+
+    fn pk_advance(&mut self) {
+        while self.pk_idx < 4 {
+            let c = (self.pk_word >> (8 * self.pk_idx)) as u8;
+            self.pk_idx += 1;
+            if c == 0 {
+                continue;
+            }
+            let n = param_count(c);
+            if n == 0 {
+                self.push_entry(c, 0);
+            } else {
+                self.pk_cmd = c;
+                self.pk_need = n;
+                return;
+            }
+        }
+    }
+
+    pub fn gx_fifo_write(&mut self, word: u32) {
+        if self.pk_need > 0 {
+            let c = self.pk_cmd;
+            self.push_entry(c, word);
+            self.pk_need -= 1;
+            if self.pk_need == 0 {
+                self.pk_advance();
+            }
+        } else {
+            self.pk_word = word;
+            self.pk_idx = 0;
+            self.pk_advance();
+        }
+    }
+
+    pub fn gx_cmd_port(&mut self, cmd: u8, param: u32) {
+        if cmd == 0 {
+            return;
+        }
+        self.push_entry(cmd, if param_count(cmd) == 0 { 0 } else { param });
+    }
+
+    fn exec_entry(&mut self, cmd: u8, param: u32) {
+        let need = param_count(cmd);
+        if need == 0 {
+            self.wait = self.exec(cmd);
+            self.nparams = 0;
+            return;
+        }
+        self.params[self.nparams] = param;
+        self.nparams += 1;
+        if self.nparams >= need {
+            self.nparams = 0;
+            self.wait = self.exec(cmd);
+        }
+    }
+
+    pub fn step(&mut self, units: u64) -> bool {
+        let before = self.fifo_state();
+        let tot = units + self.frac;
+        self.frac = tot & 1;
+        let mut c = (tot / 2) as i64;
+        loop {
+            if self.wait > 0 {
+                let t = self.wait.min(c);
+                self.wait -= t;
+                c -= t;
+                if self.wait > 0 {
+                    break;
+                }
+            }
+            if self.swap_wait {
+                break;
+            }
+            let Some((cmd, p)) = self.queue.pop_front() else { break };
+            self.exec_entry(cmd, p);
+            if c <= 0 && self.wait > 0 {
+                break;
+            }
+        }
+        let a = self.fifo_state();
+        a.less_than_half != before.less_than_half || a.empty != before.empty
+    }
+
+    pub fn fifo_state(&self) -> FifoState {
+        let c = self.fifo_count();
+        FifoState { less_than_half: c < 128, empty: c == 0, dma_request: c < 128 }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.wait > 0 || !self.queue.is_empty() || self.swap_wait
+    }
+
+    // ---- frame output ----
+
+    fn render_regs(&self) -> RenderRegs {
+        let io = &self.io;
+        let u16_at = |o: usize| u16::from_le_bytes([io[o], io[o + 1]]);
+        let u32_at = |o: usize| u32::from_le_bytes([io[o], io[o + 1], io[o + 2], io[o + 3]]);
+        let mut edge = [0u16; 8];
+        for (i, e) in edge.iter_mut().enumerate() {
+            *e = u16_at(0x330 + i * 2);
+        }
+        let mut fog_tbl = [0u8; 32];
+        for (i, f) in fog_tbl.iter_mut().enumerate() {
+            *f = io[0x360 + i] & 0x7F;
+        }
+        let mut toon = [0u16; 32];
+        for (i, t) in toon.iter_mut().enumerate() {
+            *t = u16_at(0x380 + i * 2);
+        }
+        RenderRegs {
+            cnt: u16_at(0x60),
+            alpha_ref: io[0x340] & 31,
+            clear_color: u32_at(0x350),
+            clear_depth: u16_at(0x354),
+            edge,
+            fog_color: u32_at(0x358),
+            fog_off: u16_at(0x35C),
+            fog_tbl,
+            toon,
+            wbuf: self.geo.w_buffer,
+            manual: self.geo.manual_sort,
+        }
+    }
+
+    pub fn vblank_start(&mut self, tex: &dyn TexMem) {
+        if !self.swap_wait {
+            return;
+        }
+        self.swap_wait = false;
+        let regs = self.render_regs();
+        if regs.cnt & 1 != 0 && self.geo.polys.iter().any(|p| (p.tex >> 26) & 7 != 0) {
+            self.snap.load(tex);
+        }
+        self.raster.render(&self.geo, &regs, &self.snap, &mut self.front);
+        self.geo.clear();
+    }
+
+    pub fn line(&self, line: u32) -> &[u32; 256] {
+        &self.front[(line as usize).min(191)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoTex;
+    impl TexMem for NoTex {
+        fn tex8(&self, _: u32) -> u8 {
+            0
+        }
+        fn tex_pal16(&self, _: u32) -> u16 {
+            0
+        }
+    }
+
+    fn vtx16(g: &mut Gpu3d, x: i32, y: i32, z: i32) {
+        g.gx_cmd_port(0x23, (x as u16 as u32) | ((y as u16 as u32) << 16));
+        g.gx_cmd_port(0x23, z as u16 as u32);
+    }
+
+    fn setup(g: &mut Gpu3d) {
+        g.gx_cmd_port(0x10, 0);
+        g.gx_cmd_port(0x15, 0);
+        g.gx_cmd_port(0x10, 1);
+        g.gx_cmd_port(0x15, 0);
+        g.gx_cmd_port(0x60, 191 << 24 | 255 << 16);
+        g.gx_cmd_port(0x29, (31 << 16) | (1 << 6) | (1 << 7));
+        g.gx_cmd_port(0x20, 0x7FFF);
+        g.write_reg(0x0400_0354, 2, 0x7FFF);
+    }
+
+    fn run(g: &mut Gpu3d) {
+        g.gx_cmd_port(0x50, 0);
+        g.step(10_000_000);
+        g.vblank_start(&NoTex);
+    }
+
+    #[test]
+    fn fullscreen_quad_covers_every_pixel_once() {
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.gx_cmd_port(0x40, 1);
+        vtx16(&mut g, -0x1000, -0x1000, 0);
+        vtx16(&mut g, 0x1000, -0x1000, 0);
+        vtx16(&mut g, 0x1000, 0x1000, 0);
+        vtx16(&mut g, -0x1000, 0x1000, 0);
+        g.gx_cmd_port(0x41, 0);
+        run(&mut g);
+        for y in 0..192 {
+            for x in 0..256 {
+                assert_eq!(g.line(y)[x], 0xFFFF_FFFF, "px {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn half_quad_and_cull() {
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        // left half of the screen, CCW in clip space = front
+        g.gx_cmd_port(0x40, 1);
+        vtx16(&mut g, -0x1000, -0x1000, 0);
+        vtx16(&mut g, 0, -0x1000, 0);
+        vtx16(&mut g, 0, 0x1000, 0);
+        vtx16(&mut g, -0x1000, 0x1000, 0);
+        g.gx_cmd_port(0x41, 0);
+        run(&mut g);
+        let covered = (0..192).map(|y| g.line(y).iter().filter(|&&p| p != 0).count()).sum::<usize>();
+        assert_eq!(covered, 128 * 192);
+        // back-face only (CW) with culling of back faces => nothing
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.gx_cmd_port(0x29, (31 << 16) | (1 << 7));
+        g.gx_cmd_port(0x40, 1);
+        vtx16(&mut g, -0x1000, 0x1000, 0);
+        vtx16(&mut g, 0, 0x1000, 0);
+        vtx16(&mut g, 0, -0x1000, 0);
+        vtx16(&mut g, -0x1000, -0x1000, 0);
+        g.gx_cmd_port(0x41, 0);
+        run(&mut g);
+        assert_eq!(g.line(10)[10], 0);
+    }
+
+    #[test]
+    fn packed_fifo_and_gxstat() {
+        let mut g = Gpu3d::new();
+        // packed: MTX_MODE(1 param) PUSH(0) POP(1 param)
+        g.gx_fifo_write(0x12_11_10 | 0);
+        g.gx_fifo_write(2); // MTX_MODE param
+        g.gx_fifo_write(1); // POP param
+        assert_eq!(g.queue.len(), 3);
+        assert!(g.busy());
+        g.step(1000);
+        assert!(g.queue.is_empty());
+        assert_eq!(g.mode, 2);
+        assert_eq!(g.sp, 0);
+        assert!(!g.mtx_err);
+        g.gx_cmd_port(0x12, 1);
+        g.step(1000);
+        assert!(g.read_reg(0x0400_0600, 4) & (1 << 15) != 0, "pop of empty stack flags error");
+        g.write_reg(0x0400_0601, 1, 0x80);
+        assert!(!g.mtx_err);
+    }
+
+    #[test]
+    fn translucent_blends_over_opaque() {
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.write_reg(0x0400_0060, 2, 1 << 3);
+        let quad = |g: &mut Gpu3d, z: i32| {
+            g.gx_cmd_port(0x40, 1);
+            vtx16(g, -0x1000, -0x1000, z);
+            vtx16(g, 0x1000, -0x1000, z);
+            vtx16(g, 0x1000, 0x1000, z);
+            vtx16(g, -0x1000, 0x1000, z);
+            g.gx_cmd_port(0x41, 0);
+        };
+        g.gx_cmd_port(0x20, 0x001F); // red
+        quad(&mut g, 0);
+        g.gx_cmd_port(0x29, (15 << 16) | (1 << 6) | (1 << 7) | (1 << 24));
+        g.gx_cmd_port(0x20, 0x7C00); // blue
+        quad(&mut g, -0x400);
+        run(&mut g);
+        let p = g.line(50)[50];
+        assert_eq!(p >> 24, 0xFF);
+        let (r, b) = ((p >> 16) & 0xFF, p & 0xFF);
+        assert!(r > 100 && r < 160 && b > 100 && b < 160, "mix {p:#x}");
+    }
+
+    #[test]
+    fn swap_stalls_until_vblank() {
+        let mut g = Gpu3d::new();
+        g.gx_cmd_port(0x50, 0);
+        g.gx_cmd_port(0x10, 1);
+        g.step(100_000);
+        assert!(g.busy());
+        assert_eq!(g.mode, 0);
+        g.vblank_start(&NoTex);
+        g.step(100_000);
+        assert_eq!(g.mode, 1);
+    }
+
+    #[test]
+    fn matrix_stack_push_pop() {
+        let mut g = Gpu3d::new();
+        g.gx_cmd_port(0x10, 1);
+        g.gx_cmd_port(0x1C, 0x1000);
+        g.gx_cmd_port(0x1C, 0);
+        g.gx_cmd_port(0x1C, 0);
+        g.gx_cmd_port(0x11, 0);
+        g.gx_cmd_port(0x1C, 0x1000);
+        g.gx_cmd_port(0x1C, 0);
+        g.gx_cmd_port(0x1C, 0);
+        g.step(10_000);
+        assert_eq!(g.pos[12], 0x2000);
+        g.gx_cmd_port(0x12, 1);
+        g.step(10_000);
+        assert_eq!(g.pos[12], 0x1000);
+    }
 }

@@ -2,6 +2,15 @@
 name = "nds-lift"
 version = "0.1.0"
 edition.workspace = true
+build = "build.rs"
+
+[lib]
+name = "nds_lift"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nds-lift"
+path = "src/main.rs"
 
 [dependencies]
 nds = { path = "../nds" }

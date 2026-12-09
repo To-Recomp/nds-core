@@ -20,29 +20,138 @@ pub mod gpu3d;
 pub mod hle;
 pub mod spu;
 
+/// Longest stretch (ARM9 cycles) a CPU runs before the other CPU / devices / events catch up.
+const MAX_SLICE: u64 = 512;
+
 /// Whole machine. Public API used by frontends and game crates.
 pub struct Nds {
-    fb: Vec<u32>,
+    pub bus: bus::Bus,
+    pub arm9: cpu::Cpu,
+    pub arm7: cpu::Cpu,
+    t9: u64,
+    t7: u64,
 }
 
 impl Nds {
     /// `rom`: full .nds image. `save`: existing save data if any. Direct-boots (no BIOS/firmware files).
-    pub fn new(_rom: Vec<u8>, _save: Option<Vec<u8>>) -> Self {
-        Nds { fb: vec![0; SCREEN_W * SCREEN_H * 2] }
+    /// The backup chip type follows the length of `save` (see `bus::cart`), default FLASH 512 KB.
+    pub fn new(rom: Vec<u8>, save: Option<Vec<u8>>) -> Self {
+        Self::from_bus(bus::Bus::new(rom, save))
     }
-    pub fn set_code_provider(&mut self, _p: Box<dyn CodeProvider>) {}
+
+    /// Like `new` but forces the backup chip type.
+    pub fn with_save_type(rom: Vec<u8>, save: Option<Vec<u8>>, ty: bus::cart::SaveType) -> Self {
+        Self::from_bus(bus::Bus::with_save_type(rom, save, ty))
+    }
+
+    fn from_bus(mut bus: bus::Bus) -> Self {
+        let info = bus.direct_boot();
+        let mut arm9 = cpu::Cpu::new(CpuId::Arm9);
+        let mut arm7 = cpu::Cpu::new(CpuId::Arm7);
+        let (s9, i9, v9) = bus::boot::ARM9_SP;
+        let (s7, i7, v7) = bus::boot::ARM7_SP;
+        arm9.set_entry(info.arm9_entry, s9, i9, v9);
+        arm7.set_entry(info.arm7_entry, s7, i7, v7);
+        Nds { bus, arm9, arm7, t9: 0, t7: 0 }
+    }
+
+    pub fn set_code_provider(&mut self, p: Box<dyn CodeProvider>) {
+        self.bus.set_provider(Some(p));
+    }
+
     /// Run until the end of the next vblank-to-vblank frame (263 lines).
-    pub fn run_frame(&mut self) {}
+    pub fn run_frame(&mut self) {
+        self.bus.frame_done = false;
+        while !self.bus.frame_done {
+            self.run_slice();
+        }
+    }
+
+    fn run_slice(&mut self) {
+        let start = self.t9.max(self.t7);
+        let end = self.bus.next_event_time().min(start + MAX_SLICE).max(start + 1);
+        if self.arm9.halted && self.bus.irq_wake(CpuId::Arm9) {
+            self.arm9.halted = false;
+        }
+        if self.arm7.halted && self.bus.irq_wake(CpuId::Arm7) {
+            self.arm7.halted = false;
+        }
+        if !self.arm9.halted {
+            self.bus.cycles = self.t9;
+            self.arm9.run(&mut self.bus, end);
+            self.t9 = self.bus.cycles.max(end);
+        } else {
+            self.t9 = end;
+        }
+        if !self.arm7.halted {
+            self.bus.cycles = self.t7;
+            self.arm7.run(&mut self.bus, end);
+            self.t7 = self.bus.cycles.max(end);
+        } else {
+            self.t7 = end;
+        }
+        if std::mem::take(&mut self.bus.halt_req[1]) {
+            self.arm7.halted = true;
+        }
+        let now = self.t9.max(self.t7);
+        self.bus.cycles = now;
+        self.bus.process_events(now);
+        self.bus.step_devices(now);
+        self.bus.cycles = now;
+    }
+
     /// 256x384 pixels, 0x00RRGGBB, top screen first then bottom screen (already swapped per POWCNT1).
     pub fn framebuffer(&self) -> &[u32] {
-        &self.fb
+        self.bus.framebuffer()
     }
+
     /// Append interleaved stereo i16 samples at 32768 Hz produced since the last call.
-    pub fn drain_audio(&mut self, _out: &mut Vec<i16>) {}
+    pub fn drain_audio(&mut self, out: &mut Vec<i16>) {
+        self.bus.drain_audio(out);
+    }
+
     /// keys: bit set = pressed; layout of KEYINPUT|EXTKEYIN: 0 A,1 B,2 Select,3 Start,4 Right,5 Left,6 Up,7 Down,8 R,9 L,10 X,11 Y. touch: Some((x 0..255, y 0..191)).
-    pub fn set_input(&mut self, _keys: u16, _touch: Option<(u8, u8)>) {}
+    pub fn set_input(&mut self, keys: u16, touch: Option<(u8, u8)>) {
+        self.bus.set_input(keys, touch);
+    }
+
     /// Save data if modified since last call.
     pub fn take_save(&mut self) -> Option<Vec<u8>> {
-        None
+        self.bus.take_save()
+    }
+
+    // ---- debug helpers ---------------------------------------------------------------------------
+
+    pub fn debug_pc(&self, cpu: CpuId) -> u32 {
+        match cpu {
+            CpuId::Arm9 => self.arm9.pc(),
+            CpuId::Arm7 => self.arm7.pc(),
+        }
+    }
+
+    /// Per-CPU local time in ARM9 cycles: (arm9, arm7).
+    pub fn debug_cycles(&self) -> (u64, u64) {
+        (self.t9, self.t7)
+    }
+
+    pub fn debug_halted(&self, cpu: CpuId) -> bool {
+        match cpu {
+            CpuId::Arm9 => self.arm9.halted,
+            CpuId::Arm7 => self.arm7.halted,
+        }
+    }
+
+    /// Side-effect free memory peek as seen by `cpu` (RAM/VRAM/palette/OAM; IO reads 0).
+    pub fn debug_peek32(&self, cpu: CpuId, addr: u32) -> u32 {
+        self.bus.debug_peek32(cpu, addr)
+    }
+
+    pub fn debug_peek(&self, cpu: CpuId, addr: u32, len: usize) -> Vec<u8> {
+        self.bus.debug_peek_bytes(cpu, addr, len)
+    }
+
+    /// (IME, IE, IF) of `cpu`.
+    pub fn debug_irq(&self, cpu: CpuId) -> (u32, u32, u32) {
+        self.bus.debug_irq_state(cpu)
     }
 }
