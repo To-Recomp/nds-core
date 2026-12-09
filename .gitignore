@@ -1,0 +1,4 @@
+/target/
+*.nds
+*.sav
+/out/
