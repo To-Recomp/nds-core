@@ -13,12 +13,12 @@ pub trait CodeProvider {
     fn find(&self, cpu: CpuId, pc: u32, page_hash: u64) -> Option<BlockFn>;
 }
 
-pub mod bus {
-    pub struct Bus {}
-}
-pub mod cpu {
-    pub struct Cpu {}
-}
+pub mod bus;
+pub mod cpu;
+pub mod gpu2d;
+pub mod gpu3d;
+pub mod hle;
+pub mod spu;
 
 /// Whole machine. Public API used by frontends and game crates.
 pub struct Nds {
