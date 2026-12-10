@@ -150,6 +150,37 @@ impl Nds {
         self.bus.debug_peek_bytes(cpu, addr, len)
     }
 
+    /// Debug: call guest function `pc` (bit0 = Thumb) on the ARM9 with r0..r3 = `args`, running the interpreter
+    /// (no IRQs, no other device time) until it returns; ARM9 registers are restored afterwards. Returns r0, or
+    /// None if it did not return within `max_steps` instructions (state is still restored).
+    pub fn debug_call9(&mut self, pc: u32, args: &[u32], max_steps: u64) -> Option<u32> {
+        const MAGIC: u32 = 0x0100_0000;
+        let (saved_r, saved_cpsr) = (self.arm9.r, self.arm9.cpsr);
+        for (i, a) in args.iter().take(4).enumerate() {
+            self.arm9.r[i] = *a;
+        }
+        self.arm9.r[14] = MAGIC;
+        self.arm9.set_pc_state(pc);
+        let mut ret = None;
+        for _ in 0..max_steps {
+            self.arm9.step(&mut self.bus);
+            if self.arm9.crashed {
+                break;
+            }
+            if (self.arm9.r[15] & !1).wrapping_sub(MAGIC) < 8 {
+                ret = Some(self.arm9.r[0]);
+                break;
+            }
+        }
+        if ret.is_none() {
+            eprintln!("debug_call9: stopped at pc={:08x} crashed={} fault_pc={:08x} lr={:08x}", self.arm9.r[15], self.arm9.crashed, self.arm9.fault_pc, self.arm9.r[14]);
+        }
+        self.arm9.crashed = false;
+        self.arm9.set_cpsr(saved_cpsr);
+        self.arm9.r = saved_r;
+        ret
+    }
+
     /// (IME, IE, IF) of `cpu`.
     pub fn debug_irq(&self, cpu: CpuId) -> (u32, u32, u32) {
         self.bus.debug_irq_state(cpu)

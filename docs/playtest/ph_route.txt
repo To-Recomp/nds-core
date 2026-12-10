@@ -1,0 +1,7 @@
+# Phantom Hourglass route notes (stylus only), found with ph_driver.py (NDS_INTERACTIVE + snap/restore; keep ONE python process alive).
+# 1. ph_1_create_file.txt makes the save; ph_2_beach_walk.txt prefix (<5700) then taps (128,80) at 5800/6000/6200/6400 pick Adventure (a single tap is sometimes ignored).
+# 2. Beach -> stairs -> Oshus' house (frame ~46600 in ph_2). Tap Oshus (120,72) when adjacent; tap (120,165) to advance text (taps elsewhere walk Link).
+# 3. Outside: the bridge east is broken ("quake broke the bridge again"); second way = cave E of the house, entrance blocked by barrels:
+#    stand below a barrel, tap it to lift, tap the ground to throw/smash it, then walk north into the cave. Earthquake text boxes trigger periodically.
+# 4. Cave interior reached (snapshot phx_cave); unarmed -> sword is found inside; Temple of the Ocean King not reached yet.
+# Link hidden behind trees/barrels is normal depth sorting, not a bug. Saving only restores to the last house entrance.

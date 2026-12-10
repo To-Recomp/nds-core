@@ -74,17 +74,42 @@ pub trait Mem {
     fn read8(&mut self, id: CpuId, addr: u32) -> u8;
     fn read16(&mut self, id: CpuId, addr: u32) -> u16;
     fn read32(&mut self, id: CpuId, addr: u32) -> u32;
+    /// Debug: interpreter pc of the store about to be issued (watchpoints only).
+    #[inline]
+    fn store_pc(&mut self, _id: CpuId, _pc: u32) {}
     fn write8(&mut self, id: CpuId, addr: u32, v: u8);
     fn write16(&mut self, id: CpuId, addr: u32, v: u16);
     fn write32(&mut self, id: CpuId, addr: u32, v: u32);
     /// Extra ARM9-unit cycles for a non-sequential access.
     fn cost(&self, id: CpuId, addr: u32, is32: bool) -> u32;
+    /// Instruction-fetch flavour of [`Mem::cost`] (ARM9 I-cache aware).
+    fn cost_i(&self, id: CpuId, addr: u32, is32: bool) -> u32 {
+        self.cost(id, addr, is32)
+    }
+    /// Store flavour of [`Mem::cost`] (ARM9 write buffer aware).
+    fn cost_w(&self, id: CpuId, addr: u32, is32: bool) -> u32 {
+        self.cost(id, addr, is32)
+    }
+    /// True when sequential fetches at `addr` still cross cache lines that must be charged (ARM9 I-cache on).
+    fn icache_active(&self, _addr: u32) -> bool {
+        false
+    }
+    /// CP15 cache configuration: enables and the per-4KiB-page attribute table of the main-RAM window.
+    fn set_cache(&mut self, _i_on: bool, _d_on: bool, _pages: &[u8]) {}
+    /// CP15 c7 invalidate operations.
+    fn invalidate_cache(&mut self, _instr: bool, _data: bool) {}
     fn add_cycles(&mut self, n: u32);
     fn set_itcm(&mut self, enabled: bool, size: u32);
     fn set_dtcm(&mut self, enabled: bool, base: u32, size: u32);
 }
 
 impl Mem for Bus {
+    #[inline]
+    fn store_pc(&mut self, id: CpuId, pc: u32) {
+        if let Some(w) = self.watch.as_mut() {
+            w.pc[id as usize & 1] = pc;
+        }
+    }
     #[inline]
     fn read8(&mut self, id: CpuId, addr: u32) -> u8 {
         Bus::read8(self, id, addr)
@@ -112,6 +137,24 @@ impl Mem for Bus {
     #[inline]
     fn cost(&self, id: CpuId, addr: u32, is32: bool) -> u32 {
         Bus::access_cost(self, id, addr, is32)
+    }
+    #[inline]
+    fn cost_i(&self, id: CpuId, addr: u32, is32: bool) -> u32 {
+        Bus::fetch_cost(self, id, addr, is32)
+    }
+    #[inline]
+    fn cost_w(&self, id: CpuId, addr: u32, is32: bool) -> u32 {
+        Bus::store_cost(self, id, addr, is32)
+    }
+    #[inline]
+    fn icache_active(&self, addr: u32) -> bool {
+        self.cache.icache_active(addr)
+    }
+    fn set_cache(&mut self, i_on: bool, d_on: bool, pages: &[u8]) {
+        self.cache.configure(i_on, d_on, pages)
+    }
+    fn invalidate_cache(&mut self, instr: bool, data: bool) {
+        self.cache.invalidate(instr, data)
     }
     #[inline]
     fn add_cycles(&mut self, n: u32) {
@@ -548,7 +591,11 @@ impl Cpu {
     #[inline]
     pub fn fetch_cost<M: Mem>(&mut self, m: &mut M, addr: u32, size: u32) {
         if addr != self.next_seq {
-            let c = m.cost(self.id, addr, size == 4);
+            let c = m.cost_i(self.id, addr, size == 4);
+            m.add_cycles(c);
+        } else if addr & 31 == 0 && self.id == CpuId::Arm9 && m.icache_active(addr) {
+            // Sequential flow crossing into the next I-cache line.
+            let c = m.cost_i(self.id, addr, size == 4);
             m.add_cycles(c);
         }
         self.next_seq = addr.wrapping_add(size);
@@ -556,6 +603,11 @@ impl Cpu {
     #[inline]
     fn data_cost<M: Mem>(&self, m: &mut M, addr: u32, is32: bool) {
         let c = m.cost(self.id, addr, is32);
+        m.add_cycles(c);
+    }
+    #[inline]
+    fn store_cost<M: Mem>(&self, m: &mut M, addr: u32, is32: bool) {
+        let c = m.cost_w(self.id, addr, is32);
         m.add_cycles(c);
     }
 
@@ -597,17 +649,20 @@ impl Cpu {
     }
     #[inline]
     pub fn str8<M: Mem>(&self, m: &mut M, addr: u32, v: u32) {
-        self.data_cost(m, addr, false);
+        self.store_cost(m, addr, false);
+        m.store_pc(self.id, self.r[15]);
         m.write8(self.id, addr, v as u8);
     }
     #[inline]
     pub fn str16<M: Mem>(&self, m: &mut M, addr: u32, v: u32) {
-        self.data_cost(m, addr, false);
+        self.store_cost(m, addr, false);
+        m.store_pc(self.id, self.r[15]);
         m.write16(self.id, addr & !1, v as u16);
     }
     #[inline]
     pub fn str32<M: Mem>(&self, m: &mut M, addr: u32, v: u32) {
-        self.data_cost(m, addr, true);
+        self.store_cost(m, addr, true);
+        m.store_pc(self.id, self.r[15]);
         m.write32(self.id, addr & !3, v);
     }
 

@@ -17,6 +17,7 @@ use crate::spu::Spu;
 use crate::CodeProvider;
 
 pub mod boot;
+pub mod cache;
 pub mod cart;
 mod io;
 pub mod spi;
@@ -75,11 +76,32 @@ impl DispFifo {
     }
 }
 
+/// One logged write of a watched range.
+#[derive(Clone, Copy, Debug)]
+pub struct WatchHit {
+    pub cpu: CpuId,
+    /// Interpreter r15 at the store (instruction address + 8/4); 0 for DMA/other writers.
+    pub pc: u32,
+    pub addr: u32,
+    pub value: u32,
+    pub size: u8,
+    pub cycles: u64,
+}
+
+pub struct Watch {
+    pub addr: u32,
+    pub len: u32,
+    pub pc: [u32; 2],
+    pub log: Vec<WatchHit>,
+}
+
 pub struct Bus {
     /// ARM9-cycle master counter (see Time model). CPUs add to it as they execute; the CPU owner charges cycles by `bus.cycles += n`.
     pub cycles: u64,
     /// Debug hook for the lifter verifier: called at every block boundary when Some.
     pub trace: Option<Box<dyn FnMut(CpuId, u32, &[u32; 16], u32)>>,
+    /// Debug write watchpoint (harness `watch` command); None = off (one branch per write).
+    pub watch: Option<Box<Watch>>,
 
     // memories
     main: Vec<u8>,
@@ -90,6 +112,7 @@ pub struct Bus {
     pal: Vec<u8>,
     oam: Vec<u8>,
     vram: Vram,
+    pub(crate) cache: cache::ArmCache,
     itcm_en: bool,
     itcm_size: u32,
     dtcm_en: bool,
@@ -208,6 +231,7 @@ impl Bus {
         Bus {
             cycles: 0,
             trace: None,
+            watch: None,
             main: vec![0; 0x40_0000],
             swram: vec![0; 0x8000],
             wram7: vec![0; 0x1_0000],
@@ -216,6 +240,7 @@ impl Bus {
             pal: vec![0; 0x800],
             oam: vec![0; 0x800],
             vram: Vram::new(),
+            cache: cache::ArmCache::new(),
             itcm_en: false,
             itcm_size: 0,
             dtcm_en: false,
@@ -309,8 +334,21 @@ impl Bus {
         }
     }
 
+    #[cold]
+    fn watch_note(&mut self, cpu: CpuId, addr: u32, v: u32, sz: u8) {
+        let cycles = self.cycles;
+        if let Some(w) = self.watch.as_mut() {
+            if addr < w.addr.wrapping_add(w.len) && addr.wrapping_add(sz as u32) > w.addr && w.log.len() < 20000 {
+                w.log.push(WatchHit { cpu, pc: w.pc[cpu as usize & 1], addr, value: v, size: sz, cycles });
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn write_sz(&mut self, cpu: CpuId, addr: u32, v: u32, sz: u8, tcm: bool) {
+        if self.watch.is_some() {
+            self.watch_note(cpu, addr, v, sz);
+        }
         match cpu {
             CpuId::Arm9 => self.write9(addr, v, sz, tcm),
             CpuId::Arm7 => self.write7(addr, v, sz),
@@ -477,17 +515,10 @@ impl Bus {
             if self.dtcm_en && addr.wrapping_sub(self.dtcm_base) < self.dtcm_size {
                 return 1;
             }
-            match addr >> 24 {
-                2 => {
-                    if is_32 {
-                        20
-                    } else {
-                        18
-                    }
-                }
-                8..=0xA => 20,
-                _ => 2,
+            if let Some(c) = self.cache.load(addr) {
+                return c;
             }
+            self.flat_cost9(addr, is_32)
         } else {
             match addr >> 24 {
                 2 => {
@@ -500,6 +531,62 @@ impl Bus {
                 8..=0xA => 20,
                 _ => 2,
             }
+        }
+    }
+
+    #[inline]
+    fn flat_cost9(&self, addr: u32, is_32: bool) -> u32 {
+        match addr >> 24 {
+            2 => {
+                if is_32 {
+                    20
+                } else {
+                    18
+                }
+            }
+            8..=0xA => 20,
+            _ => 2,
+        }
+    }
+
+    /// Instruction-fetch cost (ARM9: I-cache aware; ARM7 and uncached ARM9 use the flat costs).
+    pub fn fetch_cost(&self, cpu: CpuId, addr: u32, is_32: bool) -> u32 {
+        if cpu == CpuId::Arm9 {
+            if self.itcm_en && addr < self.itcm_size {
+                return 1;
+            }
+            if let Some(c) = self.cache.fetch(addr) {
+                return c;
+            }
+        }
+        self.access_cost_flat(cpu, addr, is_32)
+    }
+
+    /// Store cost (ARM9: write buffer aware).
+    pub fn store_cost(&self, cpu: CpuId, addr: u32, is_32: bool) -> u32 {
+        if cpu == CpuId::Arm9 {
+            if self.dtcm_en && addr.wrapping_sub(self.dtcm_base) < self.dtcm_size {
+                return 1;
+            }
+            if let Some(c) = self.cache.store(addr) {
+                return c;
+            }
+        }
+        self.access_cost_flat(cpu, addr, is_32)
+    }
+
+    /// `access_cost` without the cache model.
+    fn access_cost_flat(&self, cpu: CpuId, addr: u32, is_32: bool) -> u32 {
+        if cpu == CpuId::Arm9 {
+            if self.itcm_en && addr < self.itcm_size {
+                return 1;
+            }
+            if self.dtcm_en && addr.wrapping_sub(self.dtcm_base) < self.dtcm_size {
+                return 1;
+            }
+            self.flat_cost9(addr, is_32)
+        } else {
+            self.access_cost(cpu, addr, is_32)
         }
     }
 

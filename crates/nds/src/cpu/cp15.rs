@@ -1,5 +1,6 @@
 //! ARM946E-S system control coprocessor (ARM9 only): control register, TCM regions, wait-for-interrupt.
 use super::{Cpu, Mem};
+use crate::bus::cache::{BUFFERABLE, CACHE_D, CACHE_I};
 use crate::iface::CpuId;
 
 #[derive(Clone)]
@@ -61,6 +62,32 @@ impl Cpu {
         let c = &self.cp15;
         m.set_itcm(c.itcm_enabled(), region_size(c.itcm_reg));
         m.set_dtcm(c.dtcm_enabled(), c.dtcm_reg & 0xFFFF_F000, region_size(c.dtcm_reg));
+        // Cache timing model: per-4KiB-page attributes of the 16 MiB main-RAM window from the PU regions.
+        let pu = c.control & 1 != 0;
+        let (i_on, d_on) = (pu && c.control & (1 << 12) != 0, pu && c.control & (1 << 2) != 0);
+        let mut pages = vec![0u8; 4096];
+        if i_on || d_on {
+            let (dc, ic, wb) = (c.regs[key(2, 0, 0)], c.regs[key(2, 0, 1)], c.regs[key(3, 0, 0)]);
+            for r in 0..8u32 {
+                let reg = c.regs[key(6, r, 0)];
+                if reg & 1 == 0 {
+                    continue;
+                }
+                let size = 2u64 << ((reg >> 1) & 0x1F);
+                let base = (reg & 0xFFFF_F000) as u64 & !(size - 1);
+                let attr = (if dc >> r & 1 != 0 { CACHE_D } else { 0 })
+                    | (if ic >> r & 1 != 0 { CACHE_I } else { 0 })
+                    | (if wb >> r & 1 != 0 { BUFFERABLE } else { 0 });
+                // Higher region numbers take priority, so later regions overwrite.
+                for (i, p) in pages.iter_mut().enumerate() {
+                    let a = 0x0200_0000u64 + (i as u64) * 4096;
+                    if a >= base && a < base + size {
+                        *p = attr;
+                    }
+                }
+            }
+        }
+        m.set_cache(i_on, d_on, &pages);
     }
 
     /// MRC p15, op1, Rd, CRn, CRm, op2
@@ -97,7 +124,14 @@ impl Cpu {
             }
             (7, 0, 4) => self.halted = true,
             (7, 8, 2) => self.halted = true,
+            (7, 5, 0) => m.invalidate_cache(true, false),
+            (7, 6, 0) | (7, 14, 0) => m.invalidate_cache(false, true),
+            (7, 7, 0) => m.invalidate_cache(true, true),
             (7, _, _) => {}
+            (2 | 3 | 6, _, _) => {
+                self.cp15.regs[key(crn, crm, op2)] = v;
+                self.cp15_apply(m);
+            }
             _ => self.cp15.regs[key(crn, crm, op2)] = v,
         }
     }

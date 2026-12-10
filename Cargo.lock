@@ -928,6 +928,7 @@ name = "nds-frontend"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "libc",
  "nds",
  "png",
  "softbuffer",

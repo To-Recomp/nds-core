@@ -516,3 +516,29 @@ fn provider_block_fallthrough_charges_like_the_interpreter() {
     // The interpreter fetches the instruction after a fall-through sequentially (no extra cost).
     assert_eq!(SECOND_BLOCK_FETCH.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn arm9_caches_charge_hits_cheaply_once_enabled_through_cp15() {
+    use crate::cpu::Cpu;
+    let mut b = bus();
+    let mut cpu = Cpu::new(A9);
+    let flat = b.access_cost(A9, 0x0200_1000, true);
+    // Region 0 = 4 MiB of main RAM (size field 21 => 2^22), enabled; cacheable for data and code, bufferable.
+    cpu.cp15_write(&mut b, 0, 6, 0, 0, 0x0200_0000 | (21 << 1) | 1);
+    cpu.cp15_write(&mut b, 0, 2, 0, 0, 1);
+    cpu.cp15_write(&mut b, 0, 2, 0, 1, 1);
+    cpu.cp15_write(&mut b, 0, 3, 0, 0, 1);
+    assert_eq!(b.access_cost(A9, 0x0200_1000, true), flat, "caches still off");
+    cpu.cp15_write(&mut b, 0, 1, 0, 0, 0x0000_1005); // PU + D-cache + I-cache
+    let miss = b.access_cost(A9, 0x0200_1000, true);
+    let hit = b.access_cost(A9, 0x0200_1004, true); // same 32-byte line
+    assert!(hit < flat && hit < miss, "hit {hit} miss {miss} flat {flat}");
+    assert_eq!(b.fetch_cost(A9, 0x0200_2000, true), miss);
+    assert_eq!(b.fetch_cost(A9, 0x0200_2010, true), hit);
+    assert!(b.store_cost(A9, 0x0200_3000, true) < flat, "bufferable store");
+    // Outside the region nothing changes; invalidating forgets the lines.
+    assert_eq!(b.access_cost(A9, 0x0280_0000 & 0x02FF_FFFF, true), flat);
+    cpu.cp15_write(&mut b, 0, 7, 6, 0, 0);
+    assert_eq!(b.access_cost(A9, 0x0200_1000, true), miss);
+    assert_eq!(b.fetch_cost(A9, 0x0200_2000, true), hit, "I-cache survives a D-cache invalidate");
+}

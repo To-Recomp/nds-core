@@ -63,7 +63,170 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     v
 }
 
+/// Fork-based machine snapshots for the interactive driver. `snapshot` forks a frozen copy of the whole
+/// process that sleeps on a FIFO; `restore` wakes it (it re-forks a fresh holder so the snapshot is reusable)
+/// and the calling process `_exit`s. The woken copy inherits stdin/stdout, so the client just keeps talking.
+fn snap_fifo(name: &str) -> std::ffi::CString {
+    std::ffi::CString::new(format!("/tmp/nds_snap_{name}")).unwrap()
+}
+
+fn snapshot(name: &str) {
+    let path = snap_fifo(name);
+    unsafe {
+        // Retire an older holder of the same name (a nonblocking open succeeds only while a reader waits).
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK);
+        if fd >= 0 {
+            libc::write(fd, b"k".as_ptr().cast(), 1);
+            libc::close(fd);
+        } else {
+            libc::mkfifo(path.as_ptr(), 0o600);
+        }
+        if libc::fork() == 0 {
+            hold_snapshot(&path);
+        }
+    }
+}
+
+/// Child side: sleep until woken; 'k' exits, anything else resumes as the active machine.
+unsafe fn hold_snapshot(path: &std::ffi::CStr) {
+    loop {
+        let fd = libc::open(path.as_ptr(), libc::O_RDONLY);
+        let mut b = [0u8; 1];
+        let n = libc::read(fd, b.as_mut_ptr().cast(), 1);
+        libc::close(fd);
+        if n == 1 && b[0] == b'k' {
+            libc::_exit(0);
+        }
+        if n != 1 {
+            continue;
+        }
+        if libc::fork() != 0 {
+            return; // active continuation
+        }
+        // new holder loops again
+    }
+}
+
+fn restore(name: &str) -> bool {
+    let path = snap_fifo(name);
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK);
+        if fd < 0 {
+            return false;
+        }
+        libc::write(fd, b"g".as_ptr().cast(), 1);
+        libc::close(fd);
+        libc::_exit(0);
+    }
+}
+
+/// Debug driver (NDS_INTERACTIVE=1): reads commands from stdin, one per line, so a live machine can be
+/// played step by step (see docs/playtest/CHEATS.md). Commands: `run N keys_hex [x y]`, `shot PATH`,
+/// `poke ADDR VAL [BYTES]`, `peek ADDR LEN`, `save PATH`, `quit`. Numbers are decimal or 0x hex.
+fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSummary, String> {
+    use std::io::BufRead;
+    let num = |s: &str| -> u64 {
+        match s.strip_prefix("0x") {
+            Some(h) => u64::from_str_radix(h, 16).unwrap_or(0),
+            None => s.parse().unwrap_or(0),
+        }
+    };
+    let mut frames = 0u64;
+    let mut abuf: Vec<i16> = Vec::new();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let w: Vec<&str> = line.split_whitespace().collect();
+        match w.as_slice() {
+            ["run", n, k, rest @ ..] => {
+                let touch = if rest.len() >= 2 { Some((num(rest[0]) as u8, num(rest[1]) as u8)) } else { None };
+                nds.set_input(num(k) as u16, touch);
+                for _ in 0..num(n) {
+                    nds.run_frame();
+                    abuf.clear();
+                    nds.drain_audio(&mut abuf);
+                    frames += 1;
+                }
+                println!("ok frame {frames}");
+            }
+            ["shot", p] => {
+                write_png(Path::new(p), nds.framebuffer())?;
+                println!("ok");
+            }
+            ["poke", a, v, rest @ ..] => {
+                let (a, v) = (num(a) as u32, num(v) as u32);
+                match rest.first().map(|b| num(b)).unwrap_or(4) {
+                    1 => nds.bus.write8(nds::CpuId::Arm9, a, v as u8),
+                    2 => nds.bus.write16(nds::CpuId::Arm9, a, v as u16),
+                    _ => nds.bus.write32(nds::CpuId::Arm9, a, v),
+                }
+                println!("ok");
+            }
+            ["peek", a, l] => {
+                let b = nds.debug_peek(nds::CpuId::Arm9, num(a) as u32, num(l) as usize);
+                println!("{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+            }
+            ["regs"] => {
+                let f = |n: &str, c: &nds::cpu::Cpu| {
+                    format!("{n} pc={:08x} cpsr={:08x} halted={} crashed={} r0-r3={:08x?} sp={:08x} lr={:08x}", c.r[15], c.cpsr, c.halted, c.crashed, &c.r[..4], c.r[13], c.r[14])
+                };
+                println!("{} | {}", f("arm9", &nds.arm9), f("arm7", &nds.arm7));
+            }
+            ["save", p] => {
+                if let Some(d) = nds.take_save() {
+                    write_save(Path::new(p), &d);
+                }
+                println!("ok");
+            }
+            ["snap", name] => {
+                snapshot(name);
+                println!("ok snap {name}");
+            }
+            ["restore", name] => {
+                // On success this process exits and the woken snapshot (which replies "ok snap") takes over.
+                if !restore(name) {
+                    println!("? no snapshot {name}");
+                }
+            }
+            ["callfn", a, rest @ ..] => {
+                let args: Vec<u32> = rest.iter().map(|x| num(x) as u32).collect();
+                match nds.debug_call9(num(a) as u32, &args, 20_000_000) {
+                    Some(r) => println!("ok r0={r:08x}"),
+                    None => println!("? callfn did not return"),
+                }
+            }
+            ["watch", a, l] => {
+                nds.bus.watch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], log: Vec::new() }));
+                println!("ok");
+            }
+            ["watchlog"] => {
+                // One line: cpu:pc:addr:value:size:cycles;... then clears the log.
+                let mut out = String::new();
+                if let Some(w) = nds.bus.watch.as_mut() {
+                    for h in w.log.drain(..) {
+                        out += &format!("{}:{:08x}:{:08x}:{:x}:{}:{};", h.cpu as u8, h.pc, h.addr, h.value, h.size, h.cycles);
+                    }
+                }
+                println!("{out}");
+            }
+            ["unwatch"] => {
+                nds.bus.watch = None;
+                println!("ok");
+            }
+            ["quit"] => break,
+            _ => println!("? {line}"),
+        }
+        let _ = std::io::stdout().flush();
+    }
+    if let (Some(p), Some(data)) = (&opts.save_path, nds.take_save()) {
+        write_save(p, &data);
+    }
+    Ok(HeadlessSummary { frames, fb_hash: 0, audio_hash: 0, audio_frames: 0 })
+}
+
 pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSummary, String> {
+    if std::env::var("NDS_INTERACTIVE").is_ok() {
+        return run_interactive(nds, &opts);
+    }
     let mut script = match &opts.script {
         Some(p) => {
             let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -81,7 +244,51 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
     let t0 = Instant::now();
     // NDS_TRACE=K prints a one-line machine summary to stderr every K frames.
     let trace_every: Option<u64> = std::env::var("NDS_TRACE").ok().and_then(|v| v.parse().ok());
+    // Debug cheats (see docs/playtest/CHEATS.md): NDS_POKE="frame:addr:value[:bytes],..." writes guest
+    // memory (ARM9 view, bytes 1/2/4, default 4) before running that frame; NDS_PEEK="frame:addr:len,..."
+    // prints guest memory as hex to stderr.
+    let parse_u = |s: &str| {
+        let s = s.trim();
+        match s.strip_prefix("0x") {
+            Some(h) => u64::from_str_radix(h, 16).ok(),
+            None => s.parse().ok(),
+        }
+    };
+    let pokes: Vec<(u64, u32, u32, u32)> = std::env::var("NDS_POKE")
+        .map(|v| {
+            v.split(',')
+                .filter_map(|e| {
+                    let p: Vec<&str> = e.split(':').collect();
+                    Some((parse_u(p.first()?)?, parse_u(p.get(1)?)? as u32, parse_u(p.get(2)?)? as u32, p.get(3).and_then(|b| parse_u(b)).unwrap_or(4) as u32))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let peeks: Vec<(u64, u32, usize)> = std::env::var("NDS_PEEK")
+        .map(|v| {
+            v.split(',')
+                .filter_map(|e| {
+                    let p: Vec<&str> = e.split(':').collect();
+                    Some((parse_u(p.first()?)?, parse_u(p.get(1)?)? as u32, parse_u(p.get(2)?)? as usize))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     for f in 0..opts.frames {
+        for &(pf, a, v, b) in &pokes {
+            if pf == f {
+                match b {
+                    1 => nds.bus.write8(nds::CpuId::Arm9, a, v as u8),
+                    2 => nds.bus.write16(nds::CpuId::Arm9, a, v as u16),
+                    _ => nds.bus.write32(nds::CpuId::Arm9, a, v),
+                }
+            }
+        }
+        for &(pf, a, l) in &peeks {
+            if pf == f {
+                eprintln!("peek f{f} {a:08x}: {:02x?}", nds.debug_peek(nds::CpuId::Arm9, a, l));
+            }
+        }
         if let Some(s) = script.as_mut() {
             let (k, t) = s.at(f);
             nds.set_input(k, t);
