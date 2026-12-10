@@ -221,7 +221,7 @@ impl Spi {
             (5, None) => 0,
             (3, Some(_)) => 0x100,
             (4, Some(_)) => 0x700,
-            (6, _) => 0x400,
+            (6, _) => 0x800, // AUX/microphone: silent mid-scale
             _ => 0,
         }
     }
@@ -514,6 +514,18 @@ mod tests {
         let r = spi_xfer(&mut s, 2, &[0x90, 0x00, 0x00]);
         let v = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
         assert_eq!(v, 0x100 + 18 * 50);
+    }
+
+    #[test]
+    fn microphone_reads_silence_at_mid_scale() {
+        let mut s = Spi::new();
+        // AUX/mic channel 6: cmd 0xE4 (start, ch 6, 12 bit)
+        for touch in [None, Some((10, 10))] {
+            s.touch = touch;
+            let r = spi_xfer(&mut s, 2, &[0xE4, 0x00, 0x00]);
+            let v = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
+            assert_eq!(v, 0x800);
+        }
     }
 
     fn rtc_send(rtc: &mut Rtc, byte: u8, msb_first: bool) {

@@ -141,12 +141,15 @@ pub struct GeoBuf {
     pub verts: Vec<SVert>,
     pub w_buffer: bool,
     pub manual_sort: bool,
+    /// Debug: polygons dropped per frame by reason [submitted, overflow, far-plane, clipped away, culled].
+    pub drops: [u32; 5],
 }
 
 impl GeoBuf {
     pub fn clear(&mut self) {
         self.polys.clear();
         self.verts.clear();
+        self.drops = [0; 5];
     }
 }
 
@@ -496,13 +499,16 @@ impl Gpu3d {
 
     fn emit_poly(&mut self, vs: &[Vtx]) {
         let attr = self.cur_attr;
+        self.geo.drops[0] += 1;
         if self.geo.polys.len() >= MAX_POLYS || self.geo.verts.len() + vs.len() > MAX_VERTS {
             self.io[0x61] |= 0x20;
+            self.geo.drops[1] += 1;
             return;
         }
         let tmp: Vec<Vtx>;
         let vs2: &[Vtx] = if needs_clip(vs) {
             if attr & (1 << 12) == 0 && vs.iter().any(|v| dist(v, 5) < 0) {
+                self.geo.drops[2] += 1;
                 return;
             }
             tmp = clip_polygon(vs);
@@ -511,6 +517,7 @@ impl Gpu3d {
             vs
         };
         if vs2.len() < 3 {
+            self.geo.drops[3] += 1;
             return;
         }
         let (x1, y1, x2, y2) = (self.vp[0] as f32, self.vp[1] as f32, self.vp[2] as f32, self.vp[3] as f32);
@@ -545,10 +552,8 @@ impl Gpu3d {
             area += a.x as i64 * b.y as i64 - b.x as i64 * a.y as i64;
         }
         let front = area < 0;
-        if front && attr & (1 << 7) == 0 {
-            return;
-        }
-        if !front && attr & (1 << 6) == 0 {
+        if (front && attr & (1 << 7) == 0) || (!front && attr & (1 << 6) == 0) {
+            self.geo.drops[4] += 1;
             return;
         }
         let alpha = (attr >> 16) & 31;

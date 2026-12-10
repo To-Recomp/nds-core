@@ -133,6 +133,8 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
     };
     let mut frames = 0u64;
     let mut abuf: Vec<i16> = Vec::new();
+    let mut wav_data: Vec<i16> = Vec::new();
+    nds.bus.debug_keep_3d(true);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
         let w: Vec<&str> = line.split_whitespace().collect();
@@ -144,6 +146,9 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                     nds.run_frame();
                     abuf.clear();
                     nds.drain_audio(&mut abuf);
+                    if opts.wav.is_some() {
+                        wav_data.extend_from_slice(&abuf);
+                    }
                     frames += 1;
                 }
                 println!("ok frame {frames}");
@@ -164,6 +169,31 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
             ["peek", a, l] => {
                 let b = nds.debug_peek(nds::CpuId::Arm9, num(a) as u32, num(l) as usize);
                 println!("{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+            }
+            ["dump", p] => {
+                // Both engines' regs + OAM and the last swapped 3D polygon list, to a text file.
+                std::fs::write(p, nds.bus.debug_dump()).map_err(|e| e.to_string())?;
+                println!("ok");
+            }
+            ["spu"] => {
+                println!("{}", nds.bus.debug_spu().replace('\n', ";"));
+            }
+            ["polytex", i, p] => {
+                // Decoded texture of polygon i (see `dump`) as a PPM (alpha shown on black).
+                match nds.bus.debug_poly_texture(num(i) as usize) {
+                    Some((w, h, t)) => {
+                        let mut o = format!("P6 {w} {h} 255\n").into_bytes();
+                        for px in t {
+                            let a = (px >> 24) & 0xFF;
+                            for sh in [16, 8, 0] {
+                                o.push((((px >> sh) & 0xFF) * a / 255) as u8);
+                            }
+                        }
+                        std::fs::write(p, o).map_err(|e| e.to_string())?;
+                        println!("ok {w}x{h}");
+                    }
+                    None => println!("? no such textured polygon"),
+                }
             }
             ["regs"] => {
                 let f = |n: &str, c: &nds::cpu::Cpu| {
@@ -220,6 +250,9 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
     if let (Some(p), Some(data)) = (&opts.save_path, nds.take_save()) {
         write_save(p, &data);
     }
+    if let Some(p) = &opts.wav {
+        std::fs::write(p, wav_bytes(&wav_data)).map_err(|e| e.to_string())?;
+    }
     Ok(HeadlessSummary { frames, fb_hash: 0, audio_hash: 0, audio_frames: 0 })
 }
 
@@ -274,6 +307,11 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
                 .collect()
         })
         .unwrap_or_default();
+    // NDS_DUMP="frame:path,..." writes `debug_dump` after running that frame (3D list of that frame).
+    let dumps: Vec<(u64, String)> = std::env::var("NDS_DUMP")
+        .map(|v| v.split(',').filter_map(|e| Some((parse_u(e.split_once(':')?.0)?, e.split_once(':')?.1.to_string()))).collect())
+        .unwrap_or_default();
+    nds.bus.debug_keep_3d(!dumps.is_empty());
     for f in 0..opts.frames {
         for &(pf, a, v, b) in &pokes {
             if pf == f {
@@ -304,6 +342,11 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
             wav_data.extend_from_slice(&abuf);
         }
         let n = f + 1;
+        for (df, path) in &dumps {
+            if *df == n {
+                let _ = std::fs::write(path, nds.bus.debug_dump());
+            }
+        }
         if let Some(k) = trace_every {
             if n % k == 0 {
                 use nds::CpuId;

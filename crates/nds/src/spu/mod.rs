@@ -59,6 +59,8 @@ struct Chan {
 
 #[derive(Clone, Copy, Default)]
 struct Cap {
+    /// Remaining channel-clock ticks until the next captured sample (paced by channel 1/3's timer).
+    ticks_left: i64,
     pos: u32,
     /// Pending PCM8 byte (low) awaiting its pair.
     pending: u8,
@@ -162,10 +164,45 @@ impl Spu {
                 self.regs[CAP_LEN[k] + 2] = 0;
                 self.regs[CAP_LEN[k] + 3] = 0;
                 if (self.regs[CAP_CNT[k]] ^ old_cap[k]) & 0x80 != 0 && self.regs[CAP_CNT[k]] & 0x80 != 0 {
-                    self.cap[k] = Cap::default();
+                    self.cap[k] = Cap { ticks_left: self.period(2 * k + 1), ..Cap::default() };
                 }
             }
         }
+    }
+
+    /// Debug: one line per channel (active ones) plus SOUNDCNT/SOUNDBIAS.
+    pub fn debug_dump(&self) -> String {
+        let mut o = format!(
+            "SOUNDCNT={:04x} SOUNDBIAS={:03x} cap0={:02x} cap1={:02x}\n",
+            self.read_reg(SOUNDCNT as u32, 2),
+            self.read_reg(SOUNDBIAS as u32, 2),
+            self.regs[CAP_CNT[0]],
+            self.regs[CAP_CNT[1]]
+        );
+        for c in 0..16 {
+            let cnt = self.cnt(c);
+            if cnt & 0x8000_0000 == 0 && !self.ch[c].held {
+                continue;
+            }
+            o += &format!(
+                "  ch{c:2} cnt={cnt:08x} (vol={} div={} hold={} pan={} dut={} rep={} fmt={}) src={:07x} timer={:04x} ls={:x} len={:x} pos={} sample={} out={}\n",
+                cnt & 0x7F,
+                (cnt >> 8) & 3,
+                (cnt >> 15) & 1,
+                (cnt >> 16) & 0x7F,
+                (cnt >> 24) & 7,
+                (cnt >> 27) & 3,
+                (cnt >> 29) & 3,
+                self.src(c),
+                self.timer(c),
+                self.loopstart(c),
+                self.length(c),
+                self.ch[c].pos,
+                self.ch[c].sample,
+                self.ch[c].out
+            );
+        }
+        o
     }
 
     fn cnt(&self, c: usize) -> u32 {
@@ -390,7 +427,15 @@ impl Spu {
         let sc = u16::from_le_bytes([self.regs[SOUNDCNT], self.regs[SOUNDCNT + 1]]) as u32;
         let mut ml = 0i32;
         let mut mr = 0i32;
+        // Capture source "mixer": channels 1 and 3 play the capture buffers back (reverb), so recording
+        // them would feed the loop onto itself; the capture sees the mix without them.
+        let mut cml = 0i32;
+        let mut cmr = 0i32;
         for c in 0..16 {
+            if c != 1 && c != 3 {
+                cml += lp[c];
+                cmr += rp[c];
+            }
             if (c == 1 && sc & 0x1000 != 0) || (c == 3 && sc & 0x2000 != 0) {
                 continue;
             }
@@ -412,19 +457,24 @@ impl Spu {
         let l = ((l.clamp(-0x7FFF_FF, 0x7FFF_FF) * mv) >> 7).clamp(-0x8000, 0x7FFF);
         let r = ((r.clamp(-0x7FFF_FF, 0x7FFF_FF) * mv) >> 7).clamp(-0x8000, 0x7FFF);
 
-        // Captures
+        // Captures: one sample per tick of the associated channel's (1 / 3) timer.
         for k in 0..2 {
             if self.regs[CAP_CNT[k]] & 0x80 != 0 {
                 let ccnt = self.regs[CAP_CNT[k]];
-                let v = if ccnt & 2 != 0 {
-                    raw[2 * k]
-                } else if k == 0 {
-                    l
-                } else {
-                    r
+                let src = if k == 0 { cml } else { cmr };
+                let v = if ccnt & 2 != 0 { raw[2 * k] } else { (src.clamp(-0x7FFF_FF, 0x7FFF_FF) * mv) >> 7 }
+                    .clamp(-0x8000, 0x7FFF);
+                let mut budget = TICKS_PER_SAMPLE;
+                while self.regs[CAP_CNT[k]] & 0x80 != 0 {
+                    let tl = self.cap[k].ticks_left;
+                    if tl > budget {
+                        self.cap[k].ticks_left = tl - budget;
+                        break;
+                    }
+                    budget -= tl;
+                    self.cap[k].ticks_left = self.period(2 * k + 1);
+                    self.capture_write(k, v, mem);
                 }
-                .clamp(-0x8000, 0x7FFF);
-                self.capture_write(k, v, mem);
             }
         }
 
@@ -608,9 +658,48 @@ mod tests {
         let mut s = setup(0, 127 | (1 << 27), 0x10, 0x10000 - 512, 0, 1);
         s.write_reg(0x110, 4, 0x20);
         s.write_reg(0x114, 2, 1);
+        s.write_reg(0x18, 2, 0x10000 - 512); // channel 1's timer paces capture 0
         s.write_reg(0x108, 1, 0x80 | 4);
         run_samples(&mut s, &mut mem, 4);
         assert_eq!(mem.read16(0x20), 0x4000);
         assert_eq!(s.read_reg(0x108, 1) & 0x80, 0);
+    }
+
+    #[test]
+    fn capture_is_paced_by_channel_timer() {
+        let mut mem = TestMem { d: vec![0; 64] };
+        mem.d[0x10..0x14].copy_from_slice(&[0x40, 0x40, 0x40, 0x40]);
+        let mut s = setup(0, 127 | (1 << 27), 0x10, 0x10000 - 512, 0, 1);
+        s.write_reg(0x110, 4, 0x20);
+        s.write_reg(0x114, 2, 8); // 32 bytes
+        s.write_reg(0x18, 2, 0x10000 - 1024); // one captured sample per two output samples
+        s.write_reg(0x108, 1, 0x80);
+        run_samples(&mut s, &mut mem, 8);
+        let written = (0..16u32).filter(|i| mem.read16(0x20 + i * 2) != 0).count();
+        assert_eq!(written, 4);
+    }
+
+    #[test]
+    fn reverb_playback_is_not_fed_back_into_capture() {
+        // Channel 1 loops the capture-0 buffer at unity gain while capture 0 records the mixer:
+        // the recording must not contain channel 1 itself (otherwise the loop never decays).
+        let mut mem = TestMem { d: vec![0; 0x100] };
+        for i in 0..8 {
+            mem.d[0x20 + i * 2 + 1] = 0x40; // buffer pre-filled with 0x4000
+        }
+        let mut s = Spu::new();
+        s.write_reg(0x100, 2, 0x8000 | 127); // channel 1 goes to the mixer (bits 12/13 clear)
+        s.write_reg(0x14, 4, 0x20);
+        s.write_reg(0x18, 2, 0x10000 - 512);
+        s.write_reg(0x1C, 4, 4); // 16 bytes
+        s.write_reg(0x10, 4, 0x8000_007F | (1 << 27) | (1 << 29)); // PCM16 loop, pan 0
+        s.write_reg(0x110, 4, 0x20);
+        s.write_reg(0x114, 2, 4);
+        s.write_reg(0x108, 1, 0x80);
+        let o = run_samples(&mut s, &mut mem, 32);
+        assert!(o.chunks(2).any(|c| c[0] == 0x4000), "channel 1 is audible");
+        for i in 0..8u32 {
+            assert_eq!(mem.read16(0x20 + i * 2), 0, "sample {i}");
+        }
     }
 }

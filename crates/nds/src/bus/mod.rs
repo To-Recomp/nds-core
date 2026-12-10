@@ -740,6 +740,61 @@ impl Bus {
         (self.ime[c], self.ie[c], self.iflag[c])
     }
 
+    /// Debug: enable/disable keeping the last swapped 3D frame for `debug_dump`.
+    pub fn debug_keep_3d(&mut self, on: bool) {
+        if let Some(g) = self.gpu3d.as_mut() {
+            g.keep_last = on;
+        }
+    }
+
+    /// Debug: active SPU channels.
+    pub fn debug_spu(&self) -> String {
+        self.spu.as_ref().map(|s| s.debug_dump()).unwrap_or_default()
+    }
+
+    /// Debug: decoded texture of polygon `idx` of the last kept 3D frame.
+    pub fn debug_poly_texture(&self, idx: usize) -> Option<(u32, u32, Vec<u32>)> {
+        self.gpu3d.as_ref()?.debug_poly_texture(idx)
+    }
+
+    /// Debug: text dump of both engines' registers and OAM plus the last swapped 3D frame's polygon list.
+    pub fn debug_dump(&self) -> String {
+        let mut o = String::new();
+        for (name, g, oam) in [("A", &self.gpu2d_a, &self.oam[..0x400]), ("B", &self.gpu2d_b, &self.oam[0x400..])] {
+            let Some(g) = g.as_ref() else { continue };
+            let r = g.debug_regs();
+            let r16 = |i: usize| r[i] as u32 | (r[i + 1] as u32) << 8;
+            let dc = g.read_reg(0, 4);
+            o += &format!(
+                "ENGINE {name}: dispcnt={dc:08x} (bgmode={} 3d={} objen={} obj1d={} bgen={:05b} win={:03b}) bldcnt={:04x} bldalpha={:04x} bldy={:02x} bright={:04x}\n",
+                dc & 7, dc >> 3 & 1, dc >> 12 & 1, dc >> 4 & 1, dc >> 8 & 31, dc >> 13 & 7, r16(0x50), r16(0x52), r[0x54], r16(0x6C)
+            );
+            for b in 0..4 {
+                o += &format!("  BG{b}: cnt={:04x} hofs={} vofs={}\n", r16(8 + b * 2), r16(0x10 + b * 4) & 0x1FF, r16(0x12 + b * 4) & 0x1FF);
+            }
+            for i in 0..128 {
+                let a = &oam[i * 8..i * 8 + 6];
+                let (a0, a1, a2) = (a[0] as u32 | (a[1] as u32) << 8, a[2] as u32 | (a[3] as u32) << 8, a[4] as u32 | (a[5] as u32) << 8);
+                let affine = a0 & 0x100 != 0;
+                if affine == false && a0 & 0x200 != 0 {
+                    continue;
+                }
+                let mut y = (a0 & 0xFF) as i32;
+                let mut x = (a1 & 0x1FF) as i32;
+                if x >= 256 { x -= 512; }
+                if y >= 192 { y -= 256; }
+                o += &format!(
+                    "  obj{i}: ({x},{y}) a0={a0:04x} a1={a1:04x} a2={a2:04x} shape={} size={} mode={} {}{}pal={} tile={} prio={}\n",
+                    a0 >> 14, a1 >> 14, a0 >> 10 & 3, if affine { "affine " } else { "" }, if a0 & 0x2000 != 0 { "8bpp " } else { "" }, a2 >> 12, a2 & 0x3FF, a2 >> 10 & 3
+                );
+            }
+        }
+        if let Some(g) = self.gpu3d.as_ref() {
+            o += &g.debug_dump();
+        }
+        o
+    }
+
     /// One-line summary of the video state (DISPCNT/BRIGHT of both engines, POWCNT1, VRAMCNT-independent).
     pub fn debug_video(&self) -> String {
         let r = |g: &Option<Box<Gpu2d>>, o: u32, s: u8| g.as_ref().map_or(0, |g| g.read_reg(o, s));

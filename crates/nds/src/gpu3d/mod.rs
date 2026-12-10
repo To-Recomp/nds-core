@@ -96,6 +96,9 @@ pub struct Gpu3d {
     raster: Raster,
     snap: TexSnap,
     front: Vec<[u32; 256]>,
+    /// Debug only: when set, `vblank_start` keeps a copy of the rasterized geometry in `last_geo`.
+    pub keep_last: bool,
+    last_geo: Option<(Vec<geom::Poly>, Vec<geom::SVert>, RenderRegs, [u32; 5])>,
 }
 
 impl Gpu3d {
@@ -159,6 +162,8 @@ impl Gpu3d {
             raster: Raster::new(),
             snap: TexSnap::new(),
             front: vec![[0u32; 256]; 192],
+            keep_last: false,
+            last_geo: None,
         };
         g.io[0x340] = 0;
         g
@@ -413,7 +418,75 @@ impl Gpu3d {
             self.snap.load(tex);
         }
         self.raster.render(&self.geo, &regs, &self.snap, &mut self.front);
+        if self.keep_last {
+            self.last_geo = Some((self.geo.polys.clone(), self.geo.verts.clone(), regs, self.geo.drops));
+        }
         self.geo.clear();
+    }
+
+    /// Debug: text dump of the polygons of the last swapped frame (needs `keep_last`).
+    pub fn debug_dump(&self) -> String {
+        let Some((polys, verts, regs, drops)) = &self.last_geo else {
+            return "3D: no swapped frame kept".into();
+        };
+        let mut o = format!(
+            "3D: disp3dcnt={:04x} polys={} verts={} clear={:08x} depth={:04x} alpharef={} fog={:08x} wbuf={} manual={}\n",
+            regs.cnt, polys.len(), verts.len(), regs.clear_color, regs.clear_depth, regs.alpha_ref, regs.fog_color, regs.wbuf, regs.manual
+        );
+        o += &format!(
+            "  submitted={} dropped: overflow={} far={} clipped={} culled={}\n",
+            drops[0], drops[1], drops[2], drops[3], drops[4]
+        );
+        for (i, p) in polys.iter().enumerate() {
+            o += &format!(
+                "  poly{i} n={} attr={:08x}(alpha={} id={} mode={} cull={}{}{}) tex={:08x}(fmt={} {}x{} addr={:x}) pltt={:x} y={}..{} trans={} :",
+                p.n,
+                p.attr,
+                (p.attr >> 16) & 31,
+                (p.attr >> 24) & 63,
+                (p.attr >> 4) & 3,
+                (p.attr >> 6) & 3,
+                if p.attr & (1 << 11) != 0 { " depthEq" } else { "" },
+                if p.attr & (1 << 14) != 0 { " fogOn" } else { "" },
+                p.tex,
+                (p.tex >> 26) & 7,
+                8 << ((p.tex >> 20) & 7),
+                8 << ((p.tex >> 23) & 7),
+                (p.tex & 0xFFFF) << 3,
+                p.pltt,
+                p.ymin,
+                p.ymax,
+                p.trans
+            );
+            for v in &verts[p.first as usize..(p.first as usize + p.n as usize).min(verts.len())] {
+                o += &format!(" ({},{} z={:.0} w={:.4})", v.x, v.y, v.z, if v.q != 0.0 { 1.0 / v.q } else { 0.0 });
+            }
+            o += "\n";
+        }
+        o
+    }
+
+    /// Debug: decode the texture of polygon `idx` of the last kept frame as (w, h, 0xAARRGGBB texels).
+    pub fn debug_poly_texture(&self, idx: usize) -> Option<(u32, u32, Vec<u32>)> {
+        let (polys, _, regs, _) = self.last_geo.as_ref()?;
+        let p = polys.get(idx)?;
+        let tp = tex::TexParam::new(p.tex, p.pltt);
+        if tp.fmt == 0 {
+            return None;
+        }
+        let _ = regs;
+        let mut out = Vec::with_capacity((tp.w * tp.h) as usize);
+        for y in 0..tp.h as i32 {
+            for x in 0..tp.w as i32 {
+                let (c, a) = tp.texel(&self.snap, x, y);
+                let ch = |s: u32| {
+                    let v = ((c as u32 >> s) & 31) * 255 / 31;
+                    v
+                };
+                out.push(((a as u32 * 255 / 31) << 24) | ch(0) << 16 | ch(5) << 8 | ch(10));
+            }
+        }
+        Some((tp.w, tp.h, out))
     }
 
     pub fn line(&self, line: u32) -> &[u32; 256] {

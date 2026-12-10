@@ -9,6 +9,7 @@ const A_STENCIL: u32 = 1 << 19;
 const A_ID: u32 = 0x3F;
 const A_TID_SHIFT: u32 = 8;
 
+#[derive(Clone)]
 pub struct RenderRegs {
     pub cnt: u16,
     pub alpha_ref: u8,
