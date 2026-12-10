@@ -107,6 +107,8 @@ pub struct Bus {
     pub trace: Option<Box<dyn FnMut(CpuId, u32, &[u32; 16], u32)>>,
     /// Debug write watchpoint (harness `watch` command); None = off (one branch per write).
     pub watch: Option<Box<Watch>>,
+    /// Debug read watchpoint (harness `rwatch`): logs (cpu, pc, lr, addr) of ARM data loads in the range.
+    pub rwatch: Option<Box<Watch>>,
 
     // memories
     main: Vec<u8>,
@@ -237,6 +239,7 @@ impl Bus {
             cycles: 0,
             trace: None,
             watch: None,
+            rwatch: None,
             main: vec![0; 0x40_0000],
             swram: vec![0; 0x8000],
             wram7: vec![0; 0x1_0000],
@@ -336,6 +339,16 @@ impl Bus {
         match cpu {
             CpuId::Arm9 => self.read9(addr, sz, tcm),
             CpuId::Arm7 => self.read7(addr, sz),
+        }
+    }
+
+    #[cold]
+    pub(crate) fn rwatch_note(&mut self, cpu: CpuId, addr: u32, pc: u32, lr: u32) {
+        let cycles = self.cycles;
+        if let Some(w) = self.rwatch.as_mut() {
+            if addr < w.addr.wrapping_add(w.len) && addr >= w.addr && w.log.len() < 50000 {
+                w.log.push(WatchHit { cpu, pc, lr, sp: 0, addr, value: 0, size: 0, cycles });
+            }
         }
     }
 

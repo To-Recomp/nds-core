@@ -257,6 +257,24 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                 }
                 println!("{out}");
             }
+            ["rwatch", a, l] => {
+                nds.bus.rwatch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], lr: [0; 2], sp: [0; 2], log: Vec::new() }));
+                println!("ok");
+            }
+            ["rwatchlog"] => {
+                // One line: cpu:pc:addr:lr;... of ARM data loads in the range, then clears the log.
+                let mut out = String::new();
+                if let Some(w) = nds.bus.rwatch.as_mut() {
+                    for h in w.log.drain(..) {
+                        out += &format!("{}:{:08x}:{:08x}:{:08x}:{};", h.cpu as u8, h.pc, h.addr, h.lr, h.cycles);
+                    }
+                }
+                println!("{out}");
+            }
+            ["unrwatch"] => {
+                nds.bus.rwatch = None;
+                println!("ok");
+            }
             ["unwatch"] => {
                 nds.bus.watch = None;
                 println!("ok");

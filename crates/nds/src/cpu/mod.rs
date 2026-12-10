@@ -77,6 +77,9 @@ pub trait Mem {
     /// Debug: interpreter pc of the store about to be issued (watchpoints only).
     #[inline]
     fn store_pc(&mut self, _id: CpuId, _pc: u32, _lr: u32, _sp: u32) {}
+    /// Debug: data load about to be issued (read watchpoints only).
+    #[inline]
+    fn load_note(&mut self, _id: CpuId, _addr: u32, _pc: u32, _lr: u32) {}
     fn write8(&mut self, id: CpuId, addr: u32, v: u8);
     fn write16(&mut self, id: CpuId, addr: u32, v: u16);
     fn write32(&mut self, id: CpuId, addr: u32, v: u32);
@@ -104,6 +107,12 @@ pub trait Mem {
 }
 
 impl Mem for Bus {
+    #[inline]
+    fn load_note(&mut self, id: CpuId, addr: u32, pc: u32, lr: u32) {
+        if self.rwatch.is_some() {
+            self.rwatch_note(id, addr, pc, lr);
+        }
+    }
     #[inline]
     fn store_pc(&mut self, id: CpuId, pc: u32, lr: u32, sp: u32) {
         if let Some(w) = self.watch.as_mut() {
@@ -604,6 +613,7 @@ impl Cpu {
     }
     #[inline]
     fn data_cost<M: Mem>(&self, m: &mut M, addr: u32, is32: bool) {
+        m.load_note(self.id, addr, self.r[15], self.r[14]);
         let c = m.cost(self.id, addr, is32);
         m.add_cycles(c);
     }
