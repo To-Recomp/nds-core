@@ -1,7 +1,7 @@
 //! winit + softbuffer window with cpal audio and frame pacing.
 use crate::audio::AudioOut;
 use crate::input::{map_key, window_to_touch, Layout};
-use crate::save::write_save;
+use crate::save::SaveWriter;
 use crate::{FB_H, FB_W, FPS};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -58,6 +58,7 @@ struct App {
     touch_latched: Option<(u8, u8)>,
     next_frame: Instant,
     last_save_check: Instant,
+    save_writer: Option<SaveWriter>,
     stat_t: Instant,
     stat_frames: u32,
     abuf: Vec<i16>,
@@ -94,9 +95,9 @@ impl App {
     }
 
     fn flush_save(&mut self) {
-        if let Some(p) = &self.opts.save_path {
+        if let Some(w) = &self.save_writer {
             if let Some(d) = self.nds.take_save() {
-                write_save(p, &d);
+                w.submit(d);
             }
         }
     }
@@ -254,7 +255,7 @@ impl ApplicationHandler for App {
                 w.request_redraw();
             }
         }
-        if now.duration_since(self.last_save_check) >= Duration::from_secs(1) {
+        if now.duration_since(self.last_save_check) >= Duration::from_millis(500) {
             self.last_save_check = now;
             self.flush_save();
         }
@@ -279,6 +280,7 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
     let el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
     let now = Instant::now();
+    let save_writer = opts.save_path.clone().map(SaveWriter::new);
     let mut app = App {
         nds,
         opts,
@@ -293,11 +295,13 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         touch_latched: None,
         next_frame: now,
         last_save_check: now,
+        save_writer,
         stat_t: now,
         stat_frames: 0,
         abuf: Vec::new(),
     };
     el.run_app(&mut app).map_err(|e| e.to_string())?;
     app.flush_save();
+    drop(app.save_writer.take()); // joins: pending image is written before returning
     Ok(())
 }
