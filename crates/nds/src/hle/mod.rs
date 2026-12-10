@@ -6,7 +6,7 @@
 //! The BIOS IRQ entry/return stubs live in `cpu` (`Cpu::take_irq` / `Cpu::irq_return`).
 //!
 //! GetSineTable/GetPitchTable/GetVolumeTable return table *values* computed from formulas
-//! (sine, pitch exact to the BIOS table in checked entries; volume table approximate).
+//! (see [`volume_table`] for the SND driver's decibel -> channel volume table).
 
 mod decomp;
 
@@ -14,6 +14,21 @@ use crate::cpu::{Cpu, Mem};
 use crate::iface::CpuId;
 
 const REG_IME: u32 = 0x0400_0208;
+
+/// SWI 1Ch GetVolumeTable: index = decibel (1/8 dB units, 0 = full scale) + 723, result = 7-bit
+/// SOUNDxCNT volume. The sound driver pairs the value with the divider it derives from the same decibel
+/// value (>>4 below -240, >>2 below -120, >>1 below -60), so the table already carries that
+/// multiplier: the effective linear gain is always 10^(db/160) of full scale.
+fn volume_table(index: u32) -> u32 {
+    let db = index.min(0x2D3) as i32 - 723;
+    let mult = match db {
+        d if d < -240 => 16.0,
+        d if d < -120 => 4.0,
+        d if d < -60 => 2.0,
+        _ => 1.0,
+    };
+    (127.0 * mult * 10f64.powf(db as f64 / 160.0)).round().min(127.0) as u32
+}
 
 impl Cpu {
     /// Address of the BIOS interrupt-flag word used by IntrWait.
@@ -134,10 +149,7 @@ impl Cpu {
                 let i = self.r[0].min(0x2FF) as f64;
                 self.r[0] = (65536.0 * (2f64.powf(i / 768.0) - 1.0)).round() as u32 & 0xFFFF;
             }
-            0x1C if id == CpuId::Arm7 => {
-                let i = self.r[0].min(0x2D3) as f64;
-                self.r[0] = (127.0 * 10f64.powf((i - 723.0) * 0.0062241)).round() as u32;
-            }
+            0x1C if id == CpuId::Arm7 => self.r[0] = volume_table(self.r[0]),
             0x1E if id == CpuId::Arm7 => self.halted = true,
             _ => {}
         }
@@ -186,6 +198,20 @@ fn isqrt(v: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_table_includes_driver_divider() {
+        assert_eq!(volume_table(723), 127);
+        assert_eq!(volume_table(0), 0);
+        assert_eq!(volume_table(10_000), 127);
+        // The driver divides by 16 / 4 / 2 below -240 / -120 / -60: value / divider must follow 10^(db/160).
+        for (db, div) in [(-30, 1.0), (-100, 2.0), (-200, 4.0), (-400, 16.0), (-500, 16.0)] {
+            let v = volume_table((723 + db) as u32) as f64;
+            let want = 127.0 * 10f64.powf(db as f64 / 160.0);
+            assert!((v / div - want).abs() <= 0.5 / div + 1e-9, "db {db}: {v}/{div} vs {want}");
+            assert!(v <= 127.0);
+        }
+    }
 
     #[test]
     fn sqrt_exact() {
