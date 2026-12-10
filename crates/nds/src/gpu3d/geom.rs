@@ -373,7 +373,8 @@ impl Gpu3d {
             (((n[0] * m[a] as i64 + n[1] * m[a + 4] as i64 + n[2] * m[a + 8] as i64) >> 12) as i32).clamp(-512, 511)
         };
         let nv = [t(0), t(1), t(2)];
-        self.normal_t = nv;
+        // TexGen mode 2 transforms the untransformed (model-space) normal.
+        self.normal_t = [n[0] as i32, n[1] as i32, n[2] as i32];
         let mut acc = [0i32; 3];
         let mut amb_acc = [0i32; 3];
         for l in 0..4 {
@@ -407,26 +408,27 @@ impl Gpu3d {
         }
     }
 
+    /// TEXIMAGE_PARAM bits 30-31 texgen. Mode 1: `S*m0 + T*m4 + m8 + m12` (S/T in 12.4, matrix 20.12) >> 12; the
+    /// translation terms m8/m12 are added unscaled. Modes 2 and 3 add `(normal|vertex) * matrix` (>> 21 for the model-space
+    /// 1.9 normal, >> 24 for the 1.3.12 vertex) to the raw S/T.
     fn texcoord_for_vertex(&self, v: [i32; 3]) -> (i32, i32) {
         let (s, t) = (self.tex_s as i64, self.tex_t as i64);
         let m = &self.texm;
         match self.teximg >> 30 {
             1 => {
-                let f = |a: usize| -> i32 {
-                    ((s * m[a] as i64 + t * m[a + 4] as i64 + 0x10 * m[a + 8] as i64 + 0x10 * m[a + 12] as i64) >> 12) as i32
-                };
+                let f = |a: usize| -> i32 { ((s * m[a] as i64 + t * m[a + 4] as i64 + m[a + 8] as i64 + m[a + 12] as i64) >> 12) as i32 };
                 (f(0), f(1))
             }
             2 => {
                 let n = self.normal_t;
                 let f = |a: usize| -> i32 {
-                    (((n[0] as i64 * m[a] as i64 + n[1] as i64 * m[a + 4] as i64 + n[2] as i64 * m[a + 8] as i64) >> 12) as i32) * 8
+                    ((n[0] as i64 * m[a] as i64 + n[1] as i64 * m[a + 4] as i64 + n[2] as i64 * m[a + 8] as i64) >> 21) as i32
                 };
                 (f(0) + self.tex_s, f(1) + self.tex_t)
             }
             3 => {
                 let f = |a: usize| -> i32 {
-                    ((v[0] as i64 * m[a] as i64 + v[1] as i64 * m[a + 4] as i64 + v[2] as i64 * m[a + 8] as i64) >> 12) as i32
+                    ((v[0] as i64 * m[a] as i64 + v[1] as i64 * m[a + 4] as i64 + v[2] as i64 * m[a + 8] as i64) >> 24) as i32
                 };
                 (f(0) + self.tex_s, f(1) + self.tex_t)
             }

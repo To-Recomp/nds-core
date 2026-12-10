@@ -7,7 +7,13 @@
   Drive it from Python (subprocess, text pipes); touch coordinates are bottom-screen pixels.
 - Interactive extras (cont.): `dump PATH` writes both engines' regs, OAM and the last 3D frame's polygon list; `spu` prints SOUNDCNT/BIAS and every active channel on one line (`;`-separated); `--wav FILE` is honoured in interactive mode (written on `quit`), so a whole session can be recorded and checked for DC/clipping.
 - `dump PATH` (interactive) / `NDS_DUMP="frame:path,..."` (batch) writes a text dump: both 2D engines (DISPCNT decoded, BLDCNT, BG regs, every on-screen OAM entry) and the polygon list of the last swapped 3D frame (DISP3DCNT, clear/fog regs, per polygon: attr alpha/id/mode/cull, TEXIMAGE_PARAM fmt/size/addr, PLTT_BASE, post-clip screen vertices with z and w) plus how many polygons were submitted and dropped (overflow / far plane / clipped away / culled). `polytex IDX PATH.ppm` decodes the texture of polygon IDX of that list (alpha pre-multiplied on black). The 3D frame is only kept when one of these is enabled (interactive mode always enables it), so normal runs pay nothing.
+  Vertex entries are `(x,y z=.. w=.. s=.. t=..)` with s/t the 12.4 texture coordinates after the texture matrix; the attr flags print `setDepth` (bit 11) and `depthEq` (bit 14).
 - `NDS_NOCACHE=1` disables the ARM9 cache timing model (flat main-RAM costs) for timing comparisons.
+
+
+## Spirit Tracks: train wheels / Alfonzo's train (Aboda)
+- From `snap house` poke the exit door record to course 47 (Aboda), hold touch (128,185) 900 frames, then touch-walk: (250,140) 200f, (150,60) 150f, (128,190) 25f, (250,100) 120f, (230,30) 200f, (200,20) 400f -> "You're late!"; tap (128,170) (4 frames, +60 idle) eight times; the train rolls in ~120 frames later (wheels visible on the bottom screen).
+- Wheels use TEXIMAGE_PARAM texgen mode 1 (texture matrix rotates the wheel disc texture); they depend on the matrix translation terms being added unscaled (see gpu3d/geom.rs `texcoord_for_vertex`).
 
 ## Spirit Tracks notes
 - Input scripts are timing-sensitive: changing the CPU timing model changes which story beat a fixed frame lands on.

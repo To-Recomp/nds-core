@@ -446,8 +446,8 @@ impl Gpu3d {
                 (p.attr >> 24) & 63,
                 (p.attr >> 4) & 3,
                 (p.attr >> 6) & 3,
-                if p.attr & (1 << 11) != 0 { " depthEq" } else { "" },
-                if p.attr & (1 << 14) != 0 { " fogOn" } else { "" },
+                if p.attr & (1 << 11) != 0 { " setDepth" } else { "" },
+                if p.attr & (1 << 14) != 0 { " depthEq" } else { "" },
                 p.tex,
                 (p.tex >> 26) & 7,
                 8 << ((p.tex >> 20) & 7),
@@ -459,7 +459,7 @@ impl Gpu3d {
                 p.trans
             );
             for v in &verts[p.first as usize..(p.first as usize + p.n as usize).min(verts.len())] {
-                o += &format!(" ({},{} z={:.0} w={:.4})", v.x, v.y, v.z, if v.q != 0.0 { 1.0 / v.q } else { 0.0 });
+                o += &format!(" ({},{} z={:.0} w={:.4} s={:.0} t={:.0})", v.x, v.y, v.z, if v.q != 0.0 { 1.0 / v.q } else { 0.0 }, v.s, v.t);
             }
             o += "\n";
         }
@@ -707,5 +707,32 @@ mod tests {
         run(&mut g);
         assert!(red(g.line(96)[64]), "left outline missing: {:08x}", g.line(96)[64]);
         assert!(!red(g.line(96)[128]), "interior marked");
+    }
+
+    #[test]
+    fn texgen_mode1_translation_terms_are_unscaled() {
+        // Spirit Tracks wheels rotate their texture about the wheel centre via the texture matrix (translation in the
+        // fourth row); scaling that translation by 16 maps the wheel disc onto the wrong part of the texture.
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.keep_last = true;
+        g.gx_cmd_port(0x10, 3);
+        g.gx_cmd_port(0x15, 0);
+        for p in [0x20000u32, 0x40000, 0] {
+            g.gx_cmd_port(0x1C, p);
+        }
+        g.gx_cmd_port(0x10, 1);
+        g.gx_cmd_port(0x2A, 1 << 30);
+        g.gx_cmd_port(0x40, 0);
+        g.gx_cmd_port(0x22, 0x10 | (0x20 << 16)); // S = 1 texel, T = 2 texels (12.4)
+        vtx16(&mut g, -0x800, -0x800, 0);
+        vtx16(&mut g, 0x800, -0x800, 0);
+        vtx16(&mut g, 0x800, 0x800, 0);
+        g.gx_cmd_port(0x41, 0);
+        run(&mut g);
+        let (_, verts, _, _) = g.last_geo.as_ref().unwrap();
+        assert_eq!(verts.len(), 3);
+        // S' = S + 2 texels, T' = T + 4 texels
+        assert_eq!((verts[0].s, verts[0].t), (48.0, 96.0));
     }
 }
