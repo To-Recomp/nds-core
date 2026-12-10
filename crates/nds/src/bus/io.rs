@@ -329,11 +329,9 @@ impl Bus {
             }
             0x208 => self.ime[cpu] = merge(self.ime[cpu]) & 1,
             0x210 => {
-                if std::env::var("DBGX").is_ok() && cpu == 0 { eprintln!("IE9={:x} t={}", merge(self.ie[cpu]), self.cycles); }
                 self.ie[cpu] = merge(self.ie[cpu])
             }
             0x214 => {
-                if std::env::var("DBGX").is_ok() && cpu == 0 && (v & mask) & 0x200000 != 0 { eprintln!("IFCLR21 t={}", self.cycles); }
                 self.iflag[cpu] &= !(v & mask)
             }
             0x240 => {
@@ -739,7 +737,6 @@ impl Bus {
             _ => {
                 let old = self.dma[cpu][ch].cnt;
                 let n = merge(old);
-                if std::env::var("DBGX").is_ok() && cpu == 0 { eprintln!("DMA{ch} cnt={:08x} t={}", n, self.cycles); }
                 self.dma[cpu][ch].cnt = n;
                 if old >> 31 == 0 && n >> 31 != 0 {
                     let d = &mut self.dma[cpu][ch];

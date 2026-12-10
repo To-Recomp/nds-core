@@ -781,7 +781,9 @@ impl Cpu {
                 if let Some(f) = bus.provider_find(self.id, pcs) {
                     let next = f(self, bus);
                     self.set_pc_state(next);
-                    self.next_seq = u32::MAX;
+                    // The interpreter would leave next_seq at the end of the last instruction: a
+                    // fall-through (or not-taken conditional branch) continues sequentially.
+                    self.next_seq = next & !1;
                     continue;
                 }
             }

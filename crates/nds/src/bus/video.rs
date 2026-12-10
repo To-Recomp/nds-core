@@ -118,7 +118,6 @@ impl Bus {
         if !cond {
             self.gx_irq_due = None;
         } else if self.gx_irq_due.map_or(false, |d| self.cycles >= d) {
-            if std::env::var("DBGX").is_ok() { eprintln!("GXIRQ popped={} t={}", popped, self.cycles); }
             self.raise_irq(0, 21);
             self.gx_irq_due = None;
         }

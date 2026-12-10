@@ -14,6 +14,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+/// Minimum number of emulated frames a mouse click keeps the pen down. Some game screens poll the
+/// touchscreen only every 4th frame and want two consecutive pen-down samples.
+const MIN_TAP_FRAMES: u32 = 8;
+
 pub struct WindowOpts {
     pub title: String,
     /// Initial window scale (default 2).
@@ -47,6 +51,11 @@ struct App {
     keys: u16,
     mouse: PhysicalPosition<f64>,
     touching: bool,
+    /// Frames the pen stays down after a press even if the button is already released again:
+    /// games sample the touchscreen a few times per frame and ignore shorter taps.
+    touch_hold: u32,
+    /// Pen position latched at press time (used while `touch_hold` runs after a quick click).
+    touch_latched: Option<(u8, u8)>,
     next_frame: Instant,
     last_save_check: Instant,
     stat_t: Instant,
@@ -55,18 +64,26 @@ struct App {
 }
 
 impl App {
-    fn touch(&self) -> Option<(u8, u8)> {
-        if !self.touching {
-            return None;
+    fn touch(&mut self) -> Option<(u8, u8)> {
+        if self.touching {
+            let w = self.window.as_ref()?;
+            let sz = w.inner_size();
+            let l = Layout::new(sz.width, sz.height);
+            let t = window_to_touch(&l, self.mouse.x, self.mouse.y, false);
+            self.touch_latched = t;
+            self.touch_hold = self.touch_hold.saturating_sub(1);
+            t
+        } else if self.touch_hold > 0 {
+            self.touch_hold -= 1;
+            self.touch_latched
+        } else {
+            None
         }
-        let w = self.window.as_ref()?;
-        let sz = w.inner_size();
-        let l = Layout::new(sz.width, sz.height);
-        window_to_touch(&l, self.mouse.x, self.mouse.y, false)
     }
 
     fn step_frame(&mut self) {
-        self.nds.set_input(self.keys, self.touch());
+        let t = self.touch();
+        self.nds.set_input(self.keys, t);
         self.nds.run_frame();
         self.abuf.clear();
         self.nds.drain_audio(&mut self.abuf);
@@ -194,6 +211,9 @@ impl ApplicationHandler for App {
                         let l = Layout::new(sz.width, sz.height);
                         self.touching =
                             window_to_touch(&l, self.mouse.x, self.mouse.y, true).is_some();
+                        if self.touching {
+                            self.touch_hold = MIN_TAP_FRAMES;
+                        }
                     }
                 } else {
                     self.touching = false;
@@ -269,6 +289,8 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         keys: 0,
         mouse: PhysicalPosition::new(0.0, 0.0),
         touching: false,
+        touch_hold: 0,
+        touch_latched: None,
         next_frame: now,
         last_save_check: now,
         stat_t: now,

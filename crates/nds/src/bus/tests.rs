@@ -481,3 +481,38 @@ fn extkeyin_pen_down_is_bit6() {
     assert_eq!(b.read16(A7, 0x0400_0136) & 0x40, 0, "pen down");
     assert_eq!(b.read16(A7, 0x0400_0136) & 0x08, 0x08, "bit 3 is not the pen");
 }
+
+#[test]
+fn provider_block_fallthrough_charges_like_the_interpreter() {
+    use crate::cpu::Cpu;
+    use crate::CodeProvider;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SECOND_BLOCK_FETCH: AtomicU64 = AtomicU64::new(u64::MAX);
+    fn blk1(c: &mut Cpu, m: &mut Bus) -> u32 {
+        c.fetch_cost(m, 0x0200_0000, 4);
+        0x0200_0004
+    }
+    fn blk2(c: &mut Cpu, m: &mut Bus) -> u32 {
+        let before = m.cycles;
+        c.fetch_cost(m, 0x0200_0004, 4);
+        SECOND_BLOCK_FETCH.store(m.cycles - before, Ordering::SeqCst);
+        0x0200_0008
+    }
+    struct P;
+    impl CodeProvider for P {
+        fn find(&self, _: CpuId, pc: u32, _: u64) -> Option<BlockFn> {
+            match pc {
+                0x0200_0000 => Some(blk1),
+                0x0200_0004 => Some(blk2),
+                _ => None,
+            }
+        }
+    }
+    let mut b = bus();
+    b.set_provider(Some(Box::new(P)));
+    let mut cpu = Cpu::new(A9);
+    cpu.set_pc_state(0x0200_0000);
+    cpu.run(&mut b, 200);
+    // The interpreter fetches the instruction after a fall-through sequentially (no extra cost).
+    assert_eq!(SECOND_BLOCK_FETCH.load(Ordering::SeqCst), 0);
+}

@@ -657,7 +657,9 @@ impl Bus {
     pub fn debug_video(&self) -> String {
         let r = |g: &Option<Box<Gpu2d>>, o: u32, s: u8| g.as_ref().map_or(0, |g| g.read_reg(o, s));
         format!(
-            "powcnt1={:04x} A: dispcnt={:08x} bright={:04x} bldcnt={:04x} | B: dispcnt={:08x} bright={:04x}",
+            "ts={} touch={:?} powcnt1={:04x} A: dispcnt={:08x} bright={:04x} bldcnt={:04x} | B: dispcnt={:08x} bright={:04x}",
+            self.spi.touch_samples,
+            self.spi.touch,
             self.powcnt1,
             r(&self.gpu2d_a, 0, 4),
             r(&self.gpu2d_a, 0x6C, 2),

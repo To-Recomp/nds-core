@@ -45,6 +45,11 @@ impl AudioOut {
             f => return Err(format!("unsupported sample format {f:?}")),
         }?;
         stream.play().map_err(|e| e.to_string())?;
+        eprintln!(
+            "audio: {} @ {rate} Hz, {ch} ch, {:?}",
+            dev.name().unwrap_or_else(|_| "unnamed device".into()),
+            cfg.sample_format()
+        );
         Ok(AudioOut { _stream: stream, queue })
     }
 

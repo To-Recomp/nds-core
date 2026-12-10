@@ -79,6 +79,8 @@ pub struct Spi {
     ts_cmd_pending: bool,
     ts_shift: u16,
     pub touch: Option<(u8, u8)>,
+    /// Number of X/Y conversions started by the ARM7 (debug statistics).
+    pub touch_samples: u64,
 }
 
 impl Spi {
@@ -97,6 +99,7 @@ impl Spi {
             ts_cmd_pending: false,
             ts_shift: 0,
             touch: None,
+            touch_samples: 0,
         }
     }
 
@@ -232,6 +235,9 @@ impl Spi {
         }
         if v & 0x80 != 0 {
             let ch = (v >> 4) & 7;
+            if ch == 1 || ch == 5 {
+                self.touch_samples += 1;
+            }
             self.ts_shift = self.adc(ch) << 3;
             self.ts_cmd_pending = true;
             // the command byte itself clocks out the tail of the previous conversion
@@ -314,8 +320,11 @@ impl Rtc {
     fn now(&self) -> u64 {
         self.fixed_time.unwrap_or_else(|| {
             // NDS_RTC_FIXED[=unix seconds] makes runs deterministic
-            if let Ok(v) = std::env::var("NDS_RTC_FIXED") {
-                return v.trim().parse().unwrap_or(1_700_000_000);
+            static FIXED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+            if let Some(v) = *FIXED.get_or_init(|| {
+                std::env::var("NDS_RTC_FIXED").ok().map(|v| v.trim().parse().unwrap_or(1_700_000_000))
+            }) {
+                return v;
             }
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -533,5 +542,69 @@ mod tests {
             bytes.push(b);
         }
         assert_eq!(bytes, vec![0x00, 0x02, 0x29, 0x02, 0x12, 0x34, 0x56]);
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+
+    /// One 3-byte conversion (cmd, 2 data bytes) with the chip select released at the end.
+    fn convert(s: &mut Spi, cmd: u8) -> u16 {
+        let mut r = [0u8; 3];
+        for (i, b) in [cmd, 0, 0].iter().enumerate() {
+            s.cnt = 0x8000 | (2 << 8) | if i < 2 { 0x0800 } else { 0 };
+            s.write_data(*b);
+            r[i] = s.data;
+        }
+        ((r[1] as u16) << 5) | (r[2] as u16 >> 3)
+    }
+
+    /// What a game does with the firmware calibration block: linear ADC -> pixel interpolation.
+    fn calibrated(adc: u16, a1: u16, s1: u8, a2: u16, s2: u8) -> i32 {
+        (adc as i32 - a1 as i32) * (s2 as i32 - s1 as i32) / (a2 as i32 - a1 as i32) + s1 as i32
+    }
+
+    #[test]
+    fn calibration_maps_every_pixel_back() {
+        let mut s = Spi::new();
+        for &(x, y) in &[(0u8, 0u8), (1, 1), (32, 32), (100, 50), (128, 96), (224, 160), (255, 191), (255, 0), (0, 191)] {
+            s.touch = Some((x, y));
+            let ax = convert(&mut s, 0xD0);
+            let ay = convert(&mut s, 0x90);
+            assert_eq!(calibrated(ax, CAL_ADC1.0, CAL_SCR1.0, CAL_ADC2.0, CAL_SCR2.0), x as i32, "x of ({x},{y})");
+            assert_eq!(calibrated(ay, CAL_ADC1.1, CAL_SCR1.1, CAL_ADC2.1, CAL_SCR2.1), y as i32, "y of ({x},{y})");
+            assert!(ax > 0 && ay < 0xFFF, "pen-down values must not look like pen-up");
+        }
+    }
+
+    #[test]
+    fn repeated_reads_and_pen_up_values() {
+        let mut s = Spi::new();
+        s.touch = Some((77, 33));
+        let a = convert(&mut s, 0xD0);
+        assert_eq!(convert(&mut s, 0xD0), a);
+        assert_eq!(convert(&mut s, 0xD0), a);
+        s.touch = None;
+        assert_eq!(convert(&mut s, 0xD0), 0);
+        assert_eq!(convert(&mut s, 0x90), 0xFFF);
+    }
+
+    #[test]
+    fn chained_conversion_clocks_out_previous_tail() {
+        // SDK style: [X cmd][00][Y cmd][00][00] with the chip select held throughout.
+        let mut s = Spi::new();
+        s.touch = Some((200, 120));
+        let seq = [0xD0u8, 0x00, 0x90, 0x00, 0x00];
+        let mut r = [0u8; 5];
+        for (i, b) in seq.iter().enumerate() {
+            s.cnt = 0x8000 | (2 << 8) | if i < 4 { 0x0800 } else { 0 };
+            s.write_data(*b);
+            r[i] = s.data;
+        }
+        let x = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
+        let y = ((r[3] as u16) << 5) | (r[4] as u16 >> 3);
+        assert_eq!(x, 0x100 + 14 * 200);
+        assert_eq!(y, 0x100 + 18 * 120);
     }
 }
