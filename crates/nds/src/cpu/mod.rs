@@ -76,7 +76,7 @@ pub trait Mem {
     fn read32(&mut self, id: CpuId, addr: u32) -> u32;
     /// Debug: interpreter pc of the store about to be issued (watchpoints only).
     #[inline]
-    fn store_pc(&mut self, _id: CpuId, _pc: u32) {}
+    fn store_pc(&mut self, _id: CpuId, _pc: u32, _lr: u32, _sp: u32) {}
     fn write8(&mut self, id: CpuId, addr: u32, v: u8);
     fn write16(&mut self, id: CpuId, addr: u32, v: u16);
     fn write32(&mut self, id: CpuId, addr: u32, v: u32);
@@ -105,9 +105,11 @@ pub trait Mem {
 
 impl Mem for Bus {
     #[inline]
-    fn store_pc(&mut self, id: CpuId, pc: u32) {
+    fn store_pc(&mut self, id: CpuId, pc: u32, lr: u32, sp: u32) {
         if let Some(w) = self.watch.as_mut() {
+            w.sp[id as usize & 1] = sp;
             w.pc[id as usize & 1] = pc;
+            w.lr[id as usize & 1] = lr;
         }
     }
     #[inline]
@@ -650,19 +652,19 @@ impl Cpu {
     #[inline]
     pub fn str8<M: Mem>(&self, m: &mut M, addr: u32, v: u32) {
         self.store_cost(m, addr, false);
-        m.store_pc(self.id, self.r[15]);
+        m.store_pc(self.id, self.r[15], self.r[14], self.r[13]);
         m.write8(self.id, addr, v as u8);
     }
     #[inline]
     pub fn str16<M: Mem>(&self, m: &mut M, addr: u32, v: u32) {
         self.store_cost(m, addr, false);
-        m.store_pc(self.id, self.r[15]);
+        m.store_pc(self.id, self.r[15], self.r[14], self.r[13]);
         m.write16(self.id, addr & !1, v as u16);
     }
     #[inline]
     pub fn str32<M: Mem>(&self, m: &mut M, addr: u32, v: u32) {
         self.store_cost(m, addr, true);
-        m.store_pc(self.id, self.r[15]);
+        m.store_pc(self.id, self.r[15], self.r[14], self.r[13]);
         m.write32(self.id, addr & !3, v);
     }
 

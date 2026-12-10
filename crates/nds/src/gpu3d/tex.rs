@@ -171,6 +171,21 @@ mod tests {
     }
 
     #[test]
+    fn a5i3_decode_and_palette_base() {
+        let mut s = snap();
+        s.img[0] = (20 << 3) | 5; // alpha 20, index 5
+        s.pal[16 + 5] = 0x4321; // PLTT_BASE 1 = 16 bytes = 8 entries... base 2 -> entry 16
+        let p = TexParam::new((6 << 26) | 0, 2);
+        assert_eq!(p.texel(&s, 0, 0), (0x4321, 20));
+        s.img[1] = 0xFF; // alpha 31, index 7
+        s.pal[16 + 7] = 0x0111;
+        assert_eq!(p.texel(&s, 1, 0), (0x0111, 31));
+        // alpha 0 texel stays transparent regardless of index
+        s.img[2] = 3;
+        assert_eq!(p.texel(&s, 2, 0).1, 0);
+    }
+
+    #[test]
     fn a3i5_decode() {
         let mut s = snap();
         s.img[0] = (7 << 5) | 3; // alpha 7, index 3

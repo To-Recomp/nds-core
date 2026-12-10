@@ -134,6 +134,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
     let mut frames = 0u64;
     let mut abuf: Vec<i16> = Vec::new();
     let mut wav_data: Vec<i16> = Vec::new();
+    let mut rec = false;
     nds.bus.debug_keep_3d(true);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -146,7 +147,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                     nds.run_frame();
                     abuf.clear();
                     nds.drain_audio(&mut abuf);
-                    if opts.wav.is_some() {
+                    if opts.wav.is_some() || rec {
                         wav_data.extend_from_slice(&abuf);
                     }
                     frames += 1;
@@ -182,22 +183,40 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                 // Decoded texture of polygon i (see `dump`) as a PPM (alpha shown on black).
                 match nds.bus.debug_poly_texture(num(i) as usize) {
                     Some((w, h, t)) => {
+                        // RGB (alpha ignored) to PATH, alpha as a grey PPM to PATH.a.ppm
                         let mut o = format!("P6 {w} {h} 255\n").into_bytes();
+                        let mut oa = o.clone();
                         for px in t {
-                            let a = (px >> 24) & 0xFF;
                             for sh in [16, 8, 0] {
-                                o.push((((px >> sh) & 0xFF) * a / 255) as u8);
+                                o.push(((px >> sh) & 0xFF) as u8);
                             }
+                            oa.extend_from_slice(&[(px >> 24) as u8; 3]);
                         }
+                        std::fs::write(format!("{p}.a.ppm"), oa).map_err(|e| e.to_string())?;
                         std::fs::write(p, o).map_err(|e| e.to_string())?;
                         println!("ok {w}x{h}");
                     }
                     None => println!("? no such textured polygon"),
                 }
             }
+            ["cartlog", on] => {
+                nds.bus.debug_cart_trace(*on == "1");
+                println!("ok");
+            }
+            ["wavstart"] => {
+                rec = true;
+                wav_data.clear();
+                println!("ok");
+            }
+            ["wavstop", p] => {
+                // Writes the audio produced since `wavstart` (32768 Hz stereo 16-bit) and prints its length in samples.
+                rec = false;
+                std::fs::write(p, wav_bytes(&wav_data)).map_err(|e| e.to_string())?;
+                println!("ok {}", wav_data.len());
+            }
             ["regs"] => {
                 let f = |n: &str, c: &nds::cpu::Cpu| {
-                    format!("{n} pc={:08x} cpsr={:08x} halted={} crashed={} r0-r3={:08x?} sp={:08x} lr={:08x}", c.r[15], c.cpsr, c.halted, c.crashed, &c.r[..4], c.r[13], c.r[14])
+                    format!("{n} pc={:08x} cpsr={:08x} halted={} crashed={} r0-r12={:08x?} sp={:08x} lr={:08x}", c.r[15], c.cpsr, c.halted, c.crashed, &c.r[..13], c.r[13], c.r[14])
                 };
                 println!("{} | {}", f("arm9", &nds.arm9), f("arm7", &nds.arm7));
             }
@@ -225,7 +244,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                 }
             }
             ["watch", a, l] => {
-                nds.bus.watch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], log: Vec::new() }));
+                nds.bus.watch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], lr: [0; 2], sp: [0; 2], log: Vec::new() }));
                 println!("ok");
             }
             ["watchlog"] => {
@@ -233,7 +252,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                 let mut out = String::new();
                 if let Some(w) = nds.bus.watch.as_mut() {
                     for h in w.log.drain(..) {
-                        out += &format!("{}:{:08x}:{:08x}:{:x}:{}:{};", h.cpu as u8, h.pc, h.addr, h.value, h.size, h.cycles);
+                        out += &format!("{}:{:08x}:{:08x}:{:x}:{}:{}:{:08x}:{:08x};", h.cpu as u8, h.pc, h.addr, h.value, h.size, h.cycles, h.lr, h.sp);
                     }
                 }
                 println!("{out}");

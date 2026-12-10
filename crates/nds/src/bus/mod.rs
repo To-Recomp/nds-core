@@ -82,6 +82,9 @@ pub struct WatchHit {
     pub cpu: CpuId,
     /// Interpreter r15 at the store (instruction address + 8/4); 0 for DMA/other writers.
     pub pc: u32,
+    /// Link register of the storing CPU (debug call-site hint).
+    pub lr: u32,
+    pub sp: u32,
     pub addr: u32,
     pub value: u32,
     pub size: u8,
@@ -92,6 +95,8 @@ pub struct Watch {
     pub addr: u32,
     pub len: u32,
     pub pc: [u32; 2],
+    pub lr: [u32; 2],
+    pub sp: [u32; 2],
     pub log: Vec<WatchHit>,
 }
 
@@ -339,7 +344,7 @@ impl Bus {
         let cycles = self.cycles;
         if let Some(w) = self.watch.as_mut() {
             if addr < w.addr.wrapping_add(w.len) && addr.wrapping_add(sz as u32) > w.addr && w.log.len() < 20000 {
-                w.log.push(WatchHit { cpu, pc: w.pc[cpu as usize & 1], addr, value: v, size: sz, cycles });
+                w.log.push(WatchHit { cpu, pc: w.pc[cpu as usize & 1], lr: w.lr[cpu as usize & 1], sp: w.sp[cpu as usize & 1], addr, value: v, size: sz, cycles });
             }
         }
     }
@@ -738,6 +743,11 @@ impl Bus {
     pub fn debug_irq_state(&self, cpu: CpuId) -> (u32, u32, u32) {
         let c = cpu as usize;
         (self.ime[c], self.ie[c], self.iflag[c])
+    }
+
+    /// Debug: log cartridge ROM commands to stderr.
+    pub fn debug_cart_trace(&mut self, on: bool) {
+        self.cart.trace = on;
     }
 
     /// Debug: enable/disable keeping the last swapped 3D frame for `debug_dump`.

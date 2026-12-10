@@ -205,6 +205,8 @@ impl SaveChip {
 }
 
 pub struct Cart {
+    /// Debug: log every ROM command to stderr (`cartlog 1` harness command).
+    pub trace: bool,
     pub rom: Vec<u8>,
     pub auxspicnt: u16,
     pub auxspidata: u8,
@@ -229,7 +231,7 @@ impl Cart {
     pub fn new(rom: Vec<u8>, save: SaveChip) -> Self {
         let mb = (rom.len() >> 20).max(1) as u32;
         let chip_id = 0x0000_00C2 | (((mb - 1) & 0x7F) << 8);
-        Cart { rom, auxspicnt: 0, auxspidata: 0, romctrl: 0x2000_0000, romcmd: [0; 8], chip_id, buf: Vec::new(), pos: 0, save }
+        Cart { trace: false, rom, auxspicnt: 0, auxspidata: 0, romctrl: 0x2000_0000, romcmd: [0; 8], chip_id, buf: Vec::new(), pos: 0, save }
     }
 
     pub fn words_left(&self) -> usize {
@@ -286,11 +288,17 @@ impl Cart {
         self.buf.clear();
         self.pos = 0;
         let c = self.romcmd;
+        if self.trace {
+            eprintln!("cart cmd={:02x?} len={len}", c);
+        }
         match c[0] {
             0xB7 => {
                 let mut addr = u32::from_be_bytes([c[1], c[2], c[3], c[4]]);
                 if addr < 0x8000 {
                     addr = 0x8000 + (addr & 0x1FF);
+                }
+                if self.trace {
+                    eprintln!("cart B7 addr={addr:08x} len={len}");
                 }
                 let base = addr & !0xFFF;
                 for i in 0..len as u32 {
