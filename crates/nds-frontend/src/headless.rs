@@ -168,6 +168,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
     let mut t3d_log = Touch3dLog::open();
     let mut spots: Vec<crate::hotspot::Hotspot> = Vec::new();
     let mut link_at: Option<(u8, u8)> = None;
+    let mut arrows: Vec<crate::arrows::Arrow> = Vec::new();
     let mut pad = crate::gamepad::PadMapper::new(opts.pad);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -228,11 +229,16 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         link_at = p(&nds);
                         pad.set_link(link_at);
                     }
+                    if opts.pad.block_arrows {
+                        arrows = crate::arrows::detect(&nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400), link_at);
+                        pad.set_arrows(&arrows);
+                    }
                     out = format!("focus={:?} touch={:?} keys={:#x}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys);
                 }
                 println!("ok frame {frames} {out}");
             }
             ["link"] => println!("{link_at:?}"),
+            ["arrows"] => println!("{:?}", arrows.iter().map(|a| (a.dir, a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1)).collect::<Vec<_>>()),
             ["hotspots"] => {
                 let l: Vec<String> = spots
                     .iter()

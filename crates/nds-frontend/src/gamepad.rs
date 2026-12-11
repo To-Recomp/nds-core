@@ -19,6 +19,7 @@
 use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_LEFT, KEY_RIGHT};
 use crate::input::{KEY_START, KEY_UP};
 use crate::focus::{stick_dir, Dir, FocusNav};
+use crate::arrows::{pick, Arrow, ArrowDir};
 use crate::hotspot::Hotspot;
 
 /// Frames the pen is released before a new stroke / change of pen source (games poll every 2-4 frames).
@@ -48,6 +49,10 @@ const PEN_MIN_FRAMES: u32 = 8;
 const CURSOR_VISIBLE_FRAMES: u32 = 180;
 const CENTER: (f32, f32) = (128.0, 96.0);
 /// Where A taps in a dialogue box: inside the text box of both games (PH y 130..190, ST y 111..172).
+/// Stick tilt that selects a block arrow, hysteresis between axes, frames between repeated taps while held.
+const ARROW_TILT: f32 = 0.6;
+const ARROW_HYSTERESIS: f32 = 1.25;
+const ARROW_RETAP_FRAMES: u32 = 30;
 const DIALOGUE_TAP: (f32, f32) = (128.0, 150.0);
 
 /// Per-game positions on the touch screen.
@@ -57,11 +62,13 @@ pub struct PadProfile {
     pub menu: (u8, u8),
     /// The game walks Link with the D-pad keys: the left stick presses them in gameplay.
     pub walk_keys: bool,
+    /// Detect the push/pull block arrow buttons (OBJ clusters, see arrows.rs) and tap them with the left stick.
+    pub block_arrows: bool,
 }
 
 impl Default for PadProfile {
     fn default() -> Self {
-        PadProfile { menu: (10, 184), walk_keys: false }
+        PadProfile { menu: (10, 184), walk_keys: false, block_arrows: false }
     }
 }
 
@@ -146,6 +153,11 @@ pub struct PadMapper {
     src: u8,
     /// Link's position on the touch screen (from the game), when known.
     link: Option<(f32, f32)>,
+    /// Block arrow buttons on the touch screen right now (from the OBJ detector), the stick direction that
+    /// last tapped one and the frames until a held stick taps again.
+    arrows: Vec<Arrow>,
+    arrow_dir: Option<ArrowDir>,
+    arrow_cool: u32,
 }
 
 impl Default for PadMapper {
@@ -193,6 +205,9 @@ impl PadMapper {
             out_down: false,
             src: 0,
             link: None,
+            arrows: Vec::new(),
+            arrow_dir: None,
+            arrow_cool: 0,
         }
     }
 
@@ -292,6 +307,23 @@ impl PadMapper {
         // Start a gesture (the last pressed button wins). In a menu, A clicks (the focused button, else
         // at the cursor) and B clicks the back button; the attack gestures are disabled.
         let mut click_at: Option<(f32, f32)> = None;
+        // Push / pull blocks: the stick (or D-pad) taps the matching arrow button, then keeps tapping while held.
+        let want = self.arrow_stick_dir(i);
+        self.arrow_cool = self.arrow_cool.saturating_sub(1);
+        let mut arrow_tap = None;
+        if !cursor_mode && !self.arrows.is_empty() && self.gesture.is_none() && self.pending.is_none() {
+            if let Some(d) = want {
+                if self.arrow_dir != Some(d) || self.arrow_cool == 0 {
+                    let from = self.link.map_or((128, 96), |l| (l.0 as u8, l.1 as u8));
+                    if let Some(a) = pick(&self.arrows, d, from) {
+                        let c = a.rect.center();
+                        arrow_tap = Some((c.0 as f32, c.1 as f32));
+                        self.arrow_cool = ARROW_RETAP_FRAMES;
+                    }
+                }
+            }
+        }
+        self.arrow_dir = want;
         let started = if p_menu {
             Some(Gesture::Menu)
         } else if nav_active {
@@ -313,6 +345,9 @@ impl PadMapper {
             p_confirm.then_some(Gesture::Click)
         } else if p_spin {
             Some(Gesture::Spin)
+        } else if let Some(c) = arrow_tap {
+            click_at = Some(c);
+            Some(Gesture::Click)
         } else {
             None
         };
@@ -435,6 +470,40 @@ fn dpad_dir(keys: u16) -> Option<Dir> {
 }
 
 impl PadMapper {
+    /// Stick (>= 0.6 tilt) or D-pad direction in 4 ways; the current direction is kept until the other axis clearly wins.
+    fn arrow_stick_dir(&self, i: &PadInput) -> Option<ArrowDir> {
+        let (x, y) = i.walk;
+        if x * x + y * y >= ARROW_TILT * ARROW_TILT {
+            let (ax, ay) = (x.abs(), y.abs());
+            let horizontal = match self.arrow_dir {
+                Some(ArrowDir::Left | ArrowDir::Right) => ax * ARROW_HYSTERESIS >= ay,
+                Some(_) => ax > ay * ARROW_HYSTERESIS,
+                None => ax >= ay,
+            };
+            return Some(match (horizontal, x < 0.0, y > 0.0) {
+                (true, true, _) => ArrowDir::Left,
+                (true, false, _) => ArrowDir::Right,
+                (false, _, true) => ArrowDir::Up,
+                (false, _, false) => ArrowDir::Down,
+            });
+        }
+        match dpad_dir(i.keys) {
+            Some(Dir::Left) => Some(ArrowDir::Left),
+            Some(Dir::Right) => Some(ArrowDir::Right),
+            Some(Dir::Up) => Some(ArrowDir::Up),
+            Some(Dir::Down) => Some(ArrowDir::Down),
+            None => None,
+        }
+    }
+
+    /// The block arrow buttons on the touch screen (empty = none).
+    pub fn set_arrows(&mut self, arrows: &[Arrow]) {
+        if self.arrows != arrows {
+            self.arrows.clear();
+            self.arrows.extend_from_slice(arrows);
+        }
+    }
+
     /// Clickable rectangles of the touch screen right now (empty = none known: free cursor only).
     pub fn set_hotspots(&mut self, spots: &[Hotspot]) {
         if self.hotspots != spots {
@@ -450,6 +519,11 @@ impl PadMapper {
 }
 
 impl Gamepad {
+    /// See [`PadMapper::set_arrows`].
+    pub fn set_arrows(&mut self, arrows: &[Arrow]) {
+        self.mapper.set_arrows(arrows);
+    }
+
     /// See [`PadMapper::set_hotspots`].
     pub fn set_hotspots(&mut self, spots: &[Hotspot]) {
         self.mapper.set_hotspots(spots);
@@ -785,7 +859,7 @@ mod tests {
 
     #[test]
     fn menu_button_taps_the_menu_and_parks_the_cursor_on_it() {
-        let mut m = PadMapper::new(PadProfile { menu: (225, 182), walk_keys: true });
+        let mut m = PadMapper::new(PadProfile { menu: (225, 182), walk_keys: true, ..PadProfile::default() });
         let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
         assert!(pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)), "{pts:?}");
         let o = run(&mut m, PadInput::default(), 1);
@@ -962,5 +1036,59 @@ mod tests {
         let c = m.cursor;
         let pts = click_path(&mut m, PadInput { confirm: true, ..Default::default() });
         assert!(pts.iter().all(|&p| p == (c.0.round() as u8, c.1.round() as u8)), "{pts:?} vs {c:?}");
+    }
+
+    fn arrow(x: u8, dir: ArrowDir) -> Arrow {
+        Arrow { rect: Hotspot::new(x, 79, x + 32, 111), dir }
+    }
+
+    fn arrow_mapper() -> PadMapper {
+        let mut m = walker();
+        m.set_arrows(&[arrow(66, ArrowDir::Left), arrow(162, ArrowDir::Right)]);
+        m
+    }
+
+    #[test]
+    fn the_stick_taps_the_matching_block_arrow_and_keeps_walking() {
+        let mut m = arrow_mapper();
+        let o = m.frame(&PadInput { walk: (-1.0, 0.0), ..Default::default() });
+        assert_eq!(o.touch, Some((82, 95)), "left arrow centre");
+        assert_eq!(o.keys & KEY_LEFT, KEY_LEFT, "the walk key stays");
+        let mut pen = vec![o.touch];
+        for _ in 0..12 {
+            pen.push(m.frame(&PadInput { walk: (-1.0, 0.0), ..Default::default() }).touch);
+        }
+        let down = pen.iter().take_while(|t| t.is_some()).count();
+        assert_eq!(down, TAP_FRAMES as usize, "{pen:?}");
+        // Right instead: the other button, after the pen was released.
+        run(&mut m, PadInput::default(), 3);
+        let o = m.frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
+        assert_eq!(o.touch, Some((178, 95)));
+    }
+
+    #[test]
+    fn no_arrow_in_that_direction_or_a_small_tilt_or_a_menu_taps_nothing() {
+        let mut m = arrow_mapper();
+        assert_eq!(m.frame(&PadInput { walk: (0.0, 1.0), ..Default::default() }).touch, None, "no up arrow");
+        let mut m = arrow_mapper();
+        assert_eq!(m.frame(&PadInput { walk: (-0.5, 0.0), ..Default::default() }).touch, None, "tilt below 0.6");
+        let mut m = arrow_mapper();
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        assert_eq!(m.frame(&PadInput { walk: (-1.0, 0.0), menu_screen: true, ..Default::default() }).touch, None);
+    }
+
+    #[test]
+    fn the_dpad_works_too_and_a_held_stick_taps_again_later_without_flipping_axes_on_a_diagonal() {
+        let mut m = arrow_mapper();
+        let o = m.frame(&PadInput { keys: KEY_RIGHT, ..Default::default() });
+        assert_eq!(o.touch, Some((178, 95)));
+        // Held for a long time: taps again.
+        let taps = (0..80).filter(|_| m.frame(&PadInput { keys: KEY_RIGHT, ..Default::default() }).touch.is_some() && true).count();
+        assert!(taps >= 2 * TAP_FRAMES as usize, "{taps}");
+        // A slightly diagonal stick keeps its horizontal direction (hysteresis) instead of flipping to up/down.
+        let mut m = arrow_mapper();
+        m.frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
+        assert_eq!(m.arrow_stick_dir(&PadInput { walk: (0.7, 0.8), ..Default::default() }), Some(ArrowDir::Right));
+        assert_eq!(m.arrow_stick_dir(&PadInput { walk: (0.3, 0.95), ..Default::default() }), Some(ArrowDir::Up));
     }
 }

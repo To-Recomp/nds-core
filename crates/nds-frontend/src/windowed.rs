@@ -65,6 +65,11 @@ struct App {
     pad_cursor: Option<(u8, u8)>,
     /// Focused hotspot to outline (pad menu navigation).
     focus: Option<Hotspot>,
+    /// Link's screen position and the detected block arrow buttons (PadProfile::block_arrows).
+    link_at: Option<(u8, u8)>,
+    arrows: Vec<crate::arrows::Arrow>,
+    /// NDS_ARROW_DEBUG: outline the detected arrows (red left, blue right, yellow up, green down).
+    arrow_debug: bool,
     focused: bool,
     mouse: PhysicalPosition<f64>,
     touching: bool,
@@ -116,7 +121,16 @@ impl App {
         }
         if let Some(p) = self.opts.link.as_mut() {
             let at = p(&self.nds);
+            self.link_at = at;
             self.pad.set_link(at);
+        }
+        if self.opts.pad.block_arrows {
+            let oam = self.nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400);
+            self.arrows = crate::arrows::detect(&oam, self.link_at);
+            self.pad.set_arrows(&self.arrows);
+            if self.arrow_debug && self.total_frames % 30 == 0 && !self.arrows.is_empty() {
+                eprintln!("arrows: {:?}", self.arrows.iter().map(|a| (a.dir, a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1)).collect::<Vec<_>>());
+            }
         }
         self.abuf.clear();
         self.nds.drain_audio(&mut self.abuf);
@@ -185,6 +199,35 @@ impl App {
             let (x0, y0) = (ox as f64 + h.x0 as f64 * s, oy as f64 + (192.0 + h.y0 as f64) * s);
             let (x1, y1) = (ox as f64 + (h.x1 as f64 + 1.0) * s, oy as f64 + (192.0 + h.y1 as f64 + 1.0) * s);
             draw_rect(&mut buf[..], ww, wh, (x0 as i32, y0 as i32, x1 as i32, y1 as i32), (s * 1.5).max(3.0) as i32);
+        }
+        if self.arrow_debug {
+            let s = l.scale;
+            for a in &self.arrows {
+                let col = match a.dir {
+                    crate::arrows::ArrowDir::Left => 0x00FF_2020,
+                    crate::arrows::ArrowDir::Right => 0x0030_60FF,
+                    crate::arrows::ArrowDir::Up => 0x00FF_E020,
+                    crate::arrows::ArrowDir::Down => 0x0020_E040,
+                };
+                let (x0, y0) = ((ox as f64 + a.rect.x0 as f64 * s) as i32, (oy as f64 + (192.0 + a.rect.y0 as f64) * s) as i32);
+                let (x1, y1) = ((ox as f64 + (a.rect.x1 as f64 + 1.0) * s) as i32, (oy as f64 + (192.0 + a.rect.y1 as f64 + 1.0) * s) as i32);
+                for k in 0..3 {
+                    for x in x0 + k..x1 - k {
+                        for y in [y0 + k, y1 - 1 - k] {
+                            if x >= 0 && y >= 0 && (x as usize) < ww && (y as usize) < wh {
+                                buf[y as usize * ww + x as usize] = col;
+                            }
+                        }
+                    }
+                    for y in y0 + k..y1 - k {
+                        for x in [x0 + k, x1 - 1 - k] {
+                            if x >= 0 && y >= 0 && (x as usize) < ww && (y as usize) < wh {
+                                buf[y as usize * ww + x as usize] = col;
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Some((cx, cy)) = self.pad_cursor {
             let x = ox as f64 + (cx as f64 + 0.5) * l.scale;
@@ -420,6 +463,9 @@ pub fn run_windowed(mut nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         pad,
         pad_cursor: None,
         focus: None,
+        link_at: None,
+        arrows: Vec::new(),
+        arrow_debug: std::env::var_os("NDS_ARROW_DEBUG").is_some(),
         focused: true,
         mouse: PhysicalPosition::new(0.0, 0.0),
         touching: false,

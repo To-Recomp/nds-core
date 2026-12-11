@@ -2,6 +2,7 @@
 //!
 //! Game crates attach their `CodeProvider` with `nds.set_code_provider(..)` and then call
 //! [`run_windowed`] or [`run_headless`].
+pub mod arrows;
 pub mod audio;
 pub mod focus;
 pub mod gamepad;
