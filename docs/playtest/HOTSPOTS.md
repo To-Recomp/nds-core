@@ -39,9 +39,12 @@ Back arrow (0,162)-(18,191), Save, Collection, (empty slot), Map: class 0x020e89
 Choice prompt: the bottom choice. Otherwise `mark_back_corner`: hotspot touching the bottom-left corner (x0<=8, y1>=184).
 
 ## Pad (gamepad.rs)
-Face buttons are not forwarded as DS keys; RT or RB = pen; slashes are centred 30 px in front of Link in the last
-walked direction (stick based, 8 directions; the real facing angle was not located in RAM); any stroke starting while
-the pen is down is preceded by 4 pen-up frames. In focus mode the crosshair is hidden unless the free cursor is used.
+Face buttons are not forwarded as DS keys; RT or RB = pen at the free cursor; slashes are centred 30 px in front of Link in the last
+walked direction (stick or D-pad based, 8 directions; the real facing angle was not located in RAM). In gameplay the left stick never
+touches the pen: on the D-pad patched dumps (variant `dpad`, `PadProfile::walk_keys`) it presses the D-pad keys (8 directions), on the retail
+ROMs it does nothing (docs/playtest/WALK.md). Any stroke starting while the pen is down is preceded by 4 pen-up frames; a stroke from pen-up
+starts at once, also while a walk key is held. In focus mode the crosshair is hidden unless the free cursor is used.
+Interactive `pad N keys lx ly [a b x y l3 rt]`: a/b = slashes, x = spin, y = Menu tap (edge-triggered like on the real pad; A/B keys are not forwarded).
 
 ## Verified (overlays checked against PNGs)
 PH: file select (3), file options Copy/Erase/Start/back (5), mode select (5), name entry (tabs, 49 keys, Cancel, OK).

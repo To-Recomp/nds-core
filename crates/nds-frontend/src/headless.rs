@@ -21,6 +21,8 @@ pub struct HeadlessOpts {
     pub save_path: Option<PathBuf>,
     /// Game-specific touch hotspots (interactive mode: `hotspots` / `hshot` commands).
     pub hotspots: Option<crate::hotspot::HotspotProvider>,
+    /// Pad profile of the game (interactive `pad` command).
+    pub pad: crate::gamepad::PadProfile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +165,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
     nds.bus.debug_keep_3d(true);
     let mut t3d_log = Touch3dLog::open();
     let mut spots: Vec<crate::hotspot::Hotspot> = Vec::new();
-    let mut pad = crate::gamepad::PadMapper::default();
+    let mut pad = crate::gamepad::PadMapper::new(opts.pad);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
         let w: Vec<&str> = line.split_whitespace().collect();
@@ -188,17 +190,19 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             }
             ["pad", n, k, lx, ly, held @ ..] => {
                 // Drive the real pad mapper: N frames with DS keys K, left stick (LX, LY; y up) and held
-                // buttons from `a` `b` `l3` `rt`; the game's hotspots feed the focus navigation.
-                use crate::input::{KEY_A, KEY_B};
+                // buttons from `a` `b` `x` `y` `l3` `rt`; the game's hotspots feed the focus navigation.
+                // `x`/`y`/`a`/`b` are edge-triggered gestures (held = one gesture), like on the real pad.
                 let (a, b) = (held.contains(&"a"), held.contains(&"b"));
                 let mut out = String::new();
                 for _ in 0..num(n) {
                     let i = crate::gamepad::PadInput {
-                        keys: num(k) as u16 | if a { KEY_A } else { 0 } | if b { KEY_B } else { 0 },
+                        keys: num(k) as u16,
                         walk: (lx.parse().unwrap_or(0.0), ly.parse().unwrap_or(0.0)),
                         pen: held.contains(&"rt"),
                         slash_v: a,
                         slash_h: b,
+                        spin: held.contains(&"x"),
+                        menu: held.contains(&"y"),
                         toggle: held.contains(&"l3"),
                         menu_screen: !nds.touch_screen_is_3d(),
                         ..Default::default()

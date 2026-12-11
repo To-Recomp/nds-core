@@ -3,10 +3,12 @@
 //! Layout (Xbox-style pad; face buttons are mapped by physical position like the DS ones and are
 //! NOT forwarded as DS keys: they only trigger gestures / menu actions; the games map A to the
 //! map swap and similar):
-//! - gameplay (3D world on the touch screen): left stick = "walk", a virtual pen near the screen
-//!   centre in the stick's direction (Link walks towards the pen; further out = faster). A = vertical
-//!   slash, B = horizontal slash (both centred a little in front of Link, in the direction he last
-//!   walked), X = spin attack (circle around Link), Y = tap the game's Menu button.
+//! - gameplay (3D world on the touch screen): the left stick presses the DS D-pad keys (8 directions)
+//!   when the game walks Link with the D-pad ([`PadProfile::walk_keys`], the "D-Pad patched" dumps;
+//!   the retail games only walk by pen and get no walk input). The pen is NEVER used for walking, so
+//!   stylus gestures always start from a pen-up state. A = vertical slash, B = horizontal slash (both
+//!   centred a little in front of Link, in the direction he last walked), X = spin attack (circle
+//!   around Link), Y = tap the game's Menu button.
 //! - menus (touch screen without the 3D world, hotspots known): left stick or D-pad move the focus
 //!   from button to button, A clicks the focused button, B clicks the "back" button, Y taps Menu.
 //! - right stick = free cursor on the touch screen; RT or RB = pen down at the cursor (always available).
@@ -28,9 +30,6 @@ const PEN_GAP: u32 = 4;
 /// Stick dead zone (radial) for the walk stick and the cursor stick.
 const WALK_DEADZONE: f32 = 0.30;
 const CURSOR_DEADZONE: f32 = 0.20;
-/// Walk pen distance from the screen centre: barely tilted .. fully tilted (pixels).
-const WALK_MIN_R: f32 = 24.0;
-const WALK_MAX_R: f32 = 80.0;
 /// Cursor speed at full tilt, in pixels per frame; the response is `tilt^CURSOR_EXPONENT` so
 /// small tilts stay precise while a full tilt crosses the screen in about half a second.
 const CURSOR_SPEED: f32 = 9.0;
@@ -56,11 +55,13 @@ const CENTER: (f32, f32) = (128.0, 96.0);
 pub struct PadProfile {
     /// The game's Menu button (tapped by the left face button).
     pub menu: (u8, u8),
+    /// The game walks Link with the D-pad keys: the left stick presses them in gameplay.
+    pub walk_keys: bool,
 }
 
 impl Default for PadProfile {
     fn default() -> Self {
-        PadProfile { menu: (10, 184) }
+        PadProfile { menu: (10, 184), walk_keys: false }
     }
 }
 
@@ -140,9 +141,9 @@ pub struct PadMapper {
     gap: u32,
     /// The pen was down in the last output.
     out_down: bool,
-    /// What drove the pen last frame: 0 none, 1 gesture, 2 cursor pen, 3 walk.
+    /// What drove the pen last frame: 0 none, 1 gesture, 2 cursor pen.
     src: u8,
-    /// Direction Link faces (unit, screen coordinates, y down; 8 directions): last significant walk stick direction.
+    /// Direction Link faces (unit, screen coordinates, y down; 8 directions): last significant walk direction.
     facing: (f32, f32),
 }
 
@@ -245,12 +246,18 @@ impl PadMapper {
         // (A clicks it, B clicks the back button); without hotspots, or after L3, the left stick
         // moves the free cursor instead. The right stick + RT cursor always works.
         let cursor_mode = self.forced || self.menu_ctx;
-        // Link's facing: the last significant walk direction (not while the stick drives a cursor).
+        // Link's facing: the last significant walk direction (D-pad or left stick, not while the stick
+        // drives a cursor). With `walk_keys` the same direction is pressed on the D-pad.
+        let mut walk_keys = 0u16;
         if !cursor_mode {
-            if let Some((d, m)) = radial(i.walk, WALK_DEADZONE) {
-                if m > 0.3 {
-                    self.facing = quantise8((d.0, -d.1));
+            if let Some((d, _)) = radial(i.walk, WALK_DEADZONE) {
+                let d = quantise8((d.0, -d.1));
+                self.facing = d;
+                if self.profile.walk_keys {
+                    walk_keys = dir_keys(d);
                 }
+            } else if let Some(d) = keys_dir8(i.keys) {
+                self.facing = d;
             }
         }
         let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty();
@@ -344,17 +351,11 @@ impl PadMapper {
             (gesture_pt, 1)
         } else if i.pen {
             (Some(px(self.cursor.0, self.cursor.1)), 2)
-        } else if cursor_mode {
-            (None, 0)
         } else {
-            let w = radial(i.walk, WALK_DEADZONE).map(|(d, m)| {
-                let r = WALK_MIN_R + (WALK_MAX_R - WALK_MIN_R) * m;
-                px(CENTER.0 + d.0 * r, CENTER.1 - d.1 * r)
-            });
-            (w, if w.is_some() { 3 } else { 0 })
+            (None, 0)
         };
-        // Stroke -> walk and pen -> walk (a stroke after a walk is handled above) also need the pen up
-        // in between, else the game sees one continuous drag.
+        // A cursor pen after a gesture (or the reverse) also needs the pen up in between, else the game
+        // sees one continuous drag.
         if !up && src != 0 && self.src != 0 && src != self.src && self.out_down {
             self.gap = PEN_GAP - 1;
             up = true;
@@ -389,7 +390,7 @@ impl PadMapper {
         // (a game that also reads the keys would react twice).
         let nav_keys = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B;
         PadOutput {
-            keys: if nav_active { i.keys & !nav_keys } else { i.keys },
+            keys: (if nav_active { i.keys & !nav_keys } else { i.keys }) | walk_keys,
             touch,
             blow: i.blow,
             cursor: (self.visible > 0).then(|| px(self.cursor.0, self.cursor.1)),
@@ -402,6 +403,33 @@ impl PadMapper {
 fn quantise8(v: (f32, f32)) -> (f32, f32) {
     let a = (v.1.atan2(v.0) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
     (a.cos(), a.sin())
+}
+
+/// D-pad key bits for a quantised 8-direction vector (screen coordinates, y down).
+fn dir_keys(d: (f32, f32)) -> u16 {
+    let mut k = 0;
+    if d.0 > 0.5 {
+        k |= KEY_RIGHT;
+    } else if d.0 < -0.5 {
+        k |= KEY_LEFT;
+    }
+    if d.1 > 0.5 {
+        k |= KEY_DOWN;
+    } else if d.1 < -0.5 {
+        k |= KEY_UP;
+    }
+    k
+}
+
+/// Direction (unit, y down) of the D-pad keys held in `keys`, if any (opposite keys cancel).
+fn keys_dir8(keys: u16) -> Option<(f32, f32)> {
+    let axis = |neg: u16, pos: u16| (keys & pos != 0) as i8 - (keys & neg != 0) as i8;
+    let (x, y) = (axis(KEY_LEFT, KEY_RIGHT), axis(KEY_UP, KEY_DOWN));
+    if x == 0 && y == 0 {
+        return None;
+    }
+    let n = ((x * x + y * y) as f32).sqrt();
+    Some((x as f32 / n, y as f32 / n))
 }
 
 fn dpad_dir(keys: u16) -> Option<Dir> {
@@ -543,26 +571,51 @@ mod tests {
         assert_eq!((o.keys, o.blow, o.touch), (KEY_A | KEY_START, true, None));
     }
 
+    fn walker() -> PadMapper {
+        PadMapper::new(PadProfile { walk_keys: true, ..PadProfile::default() })
+    }
+
+    const DPAD: u16 = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
+
     #[test]
-    fn walk_stick_places_the_pen_in_its_direction() {
-        let mut m = PadMapper::default();
-        // Full right: pen right of the centre at the maximum radius; y stays on the centre row.
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
-        assert_eq!(o.touch, Some((208, 96)));
-        // Full up (stick y positive) is towards the top of the screen.
-        let o = run(&mut m, PadInput { walk: (0.0, 1.0), ..Default::default() }, 1);
-        assert_eq!(o.touch, Some((128, 16)));
-        // A barely tilted stick is inside the dead zone.
+    fn walk_stick_presses_the_dpad_keys_and_never_the_pen() {
+        let mut m = walker();
+        for (stick, keys) in [
+            ((1.0, 0.0), KEY_RIGHT),
+            ((-1.0, 0.0), KEY_LEFT),
+            ((0.0, 1.0), KEY_UP),
+            ((0.0, -1.0), KEY_DOWN),
+            ((0.7, 0.7), KEY_UP | KEY_RIGHT),
+            ((-0.7, 0.7), KEY_UP | KEY_LEFT),
+            ((0.7, -0.7), KEY_DOWN | KEY_RIGHT),
+            ((-0.7, -0.7), KEY_DOWN | KEY_LEFT),
+            // 20 degrees off an axis still counts as that axis.
+            ((1.0, 0.36), KEY_RIGHT),
+        ] {
+            let o = run(&mut m, PadInput { walk: stick, ..Default::default() }, 3);
+            assert_eq!((o.keys, o.touch), (keys, None), "stick {stick:?}");
+        }
+        // A barely tilted stick is inside the dead zone; so is a released one.
         let o = run(&mut m, PadInput { walk: (0.2, 0.1), ..Default::default() }, 10);
-        assert_eq!(o.touch, None);
+        assert_eq!((o.keys, o.touch), (0, None));
     }
 
     #[test]
-    fn tilt_scales_the_walk_distance() {
-        let mut m = PadMapper::default();
-        let near = run(&mut m, PadInput { walk: (0.4, 0.0), ..Default::default() }, 1).touch.unwrap();
-        let far = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1).touch.unwrap();
-        assert!(near.0 > 128 + 20 && near.0 < far.0, "{near:?} {far:?}");
+    fn walk_keys_add_to_the_real_buttons_and_only_when_the_game_walks_by_keys() {
+        let mut m = walker();
+        let o = m.frame(&PadInput { walk: (1.0, 0.0), keys: KEY_START | KEY_L, ..Default::default() });
+        assert_eq!(o.keys, KEY_START | KEY_L | KEY_RIGHT);
+        // The retail games walk by pen only: the stick does nothing there (and no pen either).
+        let o = PadMapper::default().frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
+        assert_eq!((o.keys, o.touch), (0, None));
+    }
+
+    #[test]
+    fn the_left_stick_is_not_a_walk_key_while_it_drives_a_cursor() {
+        let mut m = walker();
+        m.frame(&PadInput { toggle: true, ..Default::default() });
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 3);
+        assert_eq!(o.keys & DPAD, 0);
     }
 
     #[test]
@@ -638,48 +691,44 @@ mod tests {
         assert!((sx / n - 128.0).abs() < 8.0 && (sy / n - 96.0).abs() < 8.0);
     }
 
-    /// Pen-up frames between the last pen-down frame of the walk and the first of the stroke.
-    fn up_gap(m: &mut PadMapper, walk: PadInput, press: PadInput) -> usize {
-        run(m, walk, 10);
-        assert!(m.frame(&walk).touch.is_some(), "walking = pen down");
-        let mut seq = vec![m.frame(&PadInput { walk: walk.walk, ..press }).touch];
-        for _ in 0..80 {
-            seq.push(m.frame(&PadInput { walk: walk.walk, ..Default::default() }).touch);
+    /// While the stick walks (D-pad key held), a gesture button draws a complete stroke starting from
+    /// a pen-up state, and the walk keys stay held throughout (the pen is never used for walking).
+    fn stroke_while_walking(press: PadInput, frames: usize) {
+        let mut m = walker();
+        let walk = PadInput { walk: (1.0, 0.0), ..Default::default() };
+        let o = run(&mut m, walk, 10);
+        assert_eq!((o.keys, o.touch), (KEY_RIGHT, None), "walking = key down, pen up");
+        let mut seq = vec![m.frame(&PadInput { walk: walk.walk, ..press })];
+        for _ in 0..40 {
+            seq.push(m.frame(&walk));
         }
-        let first_up = seq.iter().position(|t| t.is_none()).expect("pen released");
-        first_up + seq[first_up..].iter().take_while(|t| t.is_none()).count() - first_up
+        assert!(seq.iter().all(|o| o.keys == KEY_RIGHT), "walk key held during the gesture");
+        let pen: Vec<_> = seq.iter().map(|o| o.touch).collect();
+        assert!(pen[0].is_some(), "stroke starts at once: nothing to release first");
+        let run_len = pen.iter().take_while(|t| t.is_some()).count();
+        assert_eq!(run_len, frames, "{pen:?}");
+        assert!(pen[run_len..].iter().all(|t| t.is_none()), "walking does not bring the pen back");
     }
 
     #[test]
-    fn a_stroke_after_walking_is_preceded_by_a_pen_up_gap_and_stays_complete() {
-        for press in [
-            PadInput { spin: true, ..Default::default() },
-            PadInput { slash_v: true, ..Default::default() },
-            PadInput { slash_h: true, ..Default::default() },
-            PadInput { menu: true, ..Default::default() },
-        ] {
-            let mut m = PadMapper::default();
-            let walk = PadInput { walk: (1.0, 0.0), ..Default::default() };
-            assert!(up_gap(&mut m, walk, press) >= PEN_GAP as usize);
+    fn gestures_while_walking_are_complete_strokes_from_pen_up() {
+        stroke_while_walking(PadInput { spin: true, ..Default::default() }, SPIN_FRAMES as usize);
+        stroke_while_walking(PadInput { slash_v: true, ..Default::default() }, SLASH_FRAMES as usize);
+        stroke_while_walking(PadInput { slash_h: true, ..Default::default() }, SLASH_FRAMES as usize);
+        stroke_while_walking(PadInput { menu: true, ..Default::default() }, SLASH_FRAMES as usize);
+    }
+
+    #[test]
+    fn a_new_stroke_after_the_pen_was_used_gets_a_pen_up_gap() {
+        let mut m = walker();
+        run(&mut m, PadInput { pen: true, ..Default::default() }, 10);
+        let mut seq = vec![m.frame(&PadInput { spin: true, pen: true, ..Default::default() }).touch];
+        for _ in 0..40 {
+            seq.push(m.frame(&PadInput::default()).touch);
         }
-        // The stroke itself is still complete (24 spin points) once it starts, and walking resumes
-        // (after another gap) while the stick is held.
-        let mut m = PadMapper::default();
-        let walk = PadInput { walk: (1.0, 0.0), ..Default::default() };
-        run(&mut m, walk, 10);
-        let mut seq = vec![m.frame(&PadInput { spin: true, ..walk }).touch];
-        for _ in 0..60 {
-            seq.push(m.frame(&walk).touch);
-        }
-        let strokes: Vec<usize> = seq.iter().enumerate().filter(|(_, t)| t.is_some()).map(|(i, _)| i).collect();
-        // First run of pen-down frames after the gap is exactly the spin.
-        let start = strokes[0];
-        let run_len = seq[start..].iter().take_while(|t| t.is_some()).count();
-        assert_eq!(run_len, SPIN_FRAMES as usize, "{seq:?}");
-        // Then a pen-up gap, then walking again.
-        let after = &seq[start + run_len..];
-        assert!(after.iter().take(PEN_GAP as usize).all(|t| t.is_none()));
-        assert_eq!(after.last().unwrap(), &Some((208, 96)));
+        let first_up = seq.iter().position(|t| t.is_none()).expect("pen released");
+        let gap = seq[first_up..].iter().take_while(|t| t.is_none()).count();
+        assert!(gap >= PEN_GAP as usize, "{seq:?}");
     }
 
     #[test]
@@ -750,7 +799,7 @@ mod tests {
 
     #[test]
     fn menu_button_taps_the_menu_and_parks_the_cursor_on_it() {
-        let mut m = PadMapper::new(PadProfile { menu: (225, 182) });
+        let mut m = PadMapper::new(PadProfile { menu: (225, 182), walk_keys: true });
         let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
         assert!(pts.len() >= SLASH_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)), "{pts:?}");
         let o = run(&mut m, PadInput::default(), 1);
@@ -759,13 +808,13 @@ mod tests {
 
     #[test]
     fn a_menu_screen_turns_the_left_stick_into_a_cursor_and_a_into_a_click() {
-        let mut m = PadMapper::default();
+        let mut m = walker();
         let menu = |walk| PadInput { walk, menu_screen: true, ..Default::default() };
         // Debounced: the first frames of the menu screen still walk.
         let o = run(&mut m, menu((1.0, 0.0)), 3);
-        assert_eq!(o.touch, Some((208, 96)));
+        assert_eq!((o.keys, o.touch), (KEY_RIGHT, None));
         let o = run(&mut m, menu((1.0, 0.0)), CONTEXT_DEBOUNCE_FRAMES as usize);
-        assert_eq!(o.touch, None);
+        assert_eq!((o.keys & DPAD, o.touch), (0, None));
         let c = o.cursor.expect("cursor visible in a menu");
         assert!(c.0 > 128, "{c:?}");
         // A clicks at the cursor for the minimum tap duration.
@@ -779,28 +828,28 @@ mod tests {
         assert_eq!(o.touch, None);
         // Back to the 3D world: walking again.
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        assert_eq!(o.touch, Some((208, 96)));
+        assert_eq!((o.keys, o.touch), (KEY_RIGHT, None));
     }
 
     #[test]
     fn a_short_menu_flicker_does_not_change_the_mode() {
-        let mut m = PadMapper::default();
+        let mut m = walker();
         run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize - 1);
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
-        assert_eq!(o.touch, Some((208, 96)));
+        assert_eq!(o.keys, KEY_RIGHT);
     }
 
     #[test]
     fn toggle_switches_between_walking_and_cursor_mode() {
-        let mut m = PadMapper::default();
+        let mut m = walker();
         m.frame(&PadInput { toggle: true, ..Default::default() });
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 3);
-        assert_eq!(o.touch, None);
+        assert_eq!((o.keys & DPAD, o.touch), (0, None));
         assert!(o.cursor.unwrap().0 > 128);
         m.frame(&PadInput::default());
         m.frame(&PadInput { toggle: true, ..Default::default() });
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
-        assert_eq!(o.touch, Some((208, 96)));
+        assert_eq!(o.keys, KEY_RIGHT);
     }
 
     /// File-select like screen: two big buttons, a small one, and the back corner.
@@ -882,9 +931,9 @@ mod tests {
 
     #[test]
     fn walking_in_the_3d_world_ignores_hotspots() {
-        let mut m = PadMapper::default();
+        let mut m = walker();
         m.set_hotspots(&menu_spots());
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        assert_eq!((o.touch, o.focus), (Some((208, 96)), None));
+        assert_eq!((o.keys, o.touch, o.focus), (KEY_RIGHT, None, None));
     }
 }

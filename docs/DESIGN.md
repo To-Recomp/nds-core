@@ -8,7 +8,8 @@ Recompiled code and the interpreter share the exact same `Cpu` state and `Bus`.
 ROMs are NEVER copied into repos. Find them at:
 - PH  USA: `/mnt/library/games/The Legend of Zelda/Phantom Hourglass/DS/USA/The_Legend_of_Zelda_Phantom_Hourglass_USA_NDS-iND.nds` (sha1 4c8f52dd719918bbcd46e73a8bae8628139c1b85, code AZEE)
 - ST  USA: `/mnt/library/games/The Legend of Zelda/Spirit Tracks/DS/USA/The_Legend_of_Zelda_Spirit_Tracks_USA_READNFO_NDS-XPA.nds` (sha1 b020c929e76c4dbfee0554fd2003d69815d13abf, code BKIE)
-(Do NOT use the *DPAD*/*D-Pad-Patched* files.)
+The user's D-Pad patched dumps (`*DPAD-Patch*`, `*D-Pad-Patched*`) are accepted by the game repos as variant `dpad` (Link walks by D-pad keys, see docs/playtest/WALK.md); the pad mapper never walks Link with the pen.
+`config/rom.sha1` in the game repos: one line per accepted dump, `<sha1> <code> [original|dpad]`, parsed by `crates/nds-romcfg`.
 No BIOS or firmware dumps exist: BIOS is HLE, boot is direct boot, firmware (user settings, touch calibration) is synthesized.
 
 ## Crates
@@ -27,7 +28,7 @@ Each owner edits ONLY their files. Cross-module needs go through `iface.rs` (own
 | GPU2D | `gpu2d/**` | two engines A/B: all BG modes (text 4/8bpp, affine, extended affine/bitmap, large bitmap), BG ext palettes, OBJ (normal/affine/bitmap, 1D/2D mapping, ext palettes, windows obj), windows 0/1/obj, color effects (alpha/brighten/darken), master brightness, mosaic, display modes (off/BG/VRAM/main-RAM FIFO), capture, engine-A BG0 3D layer input |
 | GPU3D | `gpu3d/**` | geometry engine: command FIFO/PIPE with GXSTAT, all commands 0x10-0x72 (matrix stack ops, MTX_*, COLOR, NORMAL, TEXCOORD, VTX_*, DIF_AMB, SPE_EMI, LIGHT_VECTOR/COLOR, SHININESS, POLYGON_ATTR, TEXIMAGE_PARAM, PLTT_BASE, BEGIN_VTXS, END_VTXS, SWAP_BUFFERS, VIEWPORT, BOX/POS/VEC_TEST), the DS fixed-point math exactly (4.12, 20.12 matrices, clipping against all 6 planes), lighting, toon/highlight, texture formats (A3I5, 4/16/256 color pal, 4x4 compressed, A5I3, direct), software rasterizer (perspective-correct, W/Z buffer, alpha blending, edge marking, fog, translucent sort), output 256x192 RGBA line buffer consumed by gpu2d engine A BG0 |
 | SPU | `spu/**` | 16 channels (PCM8/PCM16/IMA-ADPCM/PSG/noise), loops, volume/pan/shift, SOUNDCNT, 2 capture units, output 32768 Hz stereo ring via `drain` |
-| FRONT | `crates/nds-frontend/**` | see "Frontend" |
+| FRONT | `crates/nds-frontend/**`, `crates/nds-romcfg/**` | see "Frontend" |
 | LIFT | `crates/nds-lift/**` | see "Lifter" (starts after CPU+SYS are usable) |
 
 ## Time model
