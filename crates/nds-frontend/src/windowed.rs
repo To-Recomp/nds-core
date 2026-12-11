@@ -78,6 +78,8 @@ struct App {
     save_writer: Option<SaveWriter>,
     stat_t: Instant,
     stat_frames: u32,
+    total_frames: u64,
+    rwatch_summary: bool,
     abuf: Vec<i16>,
 }
 
@@ -122,6 +124,24 @@ impl App {
             a.push(&self.abuf);
         }
         self.stat_frames += 1;
+        self.total_frames += 1;
+        if self.rwatch_summary && self.total_frames % 300 == 0 {
+            self.rwatch_report();
+        }
+    }
+
+    /// Per-(cpu, pc, lr) read counts of the watched range since the last report (NDS_RWATCH), top 30.
+    fn rwatch_report(&mut self) {
+        let Some(w) = self.nds.bus.rwatch.as_mut() else { return };
+        let mut counts: std::collections::HashMap<(u8, u32, u32), u32> = Default::default();
+        for h in w.log.drain(..) {
+            *counts.entry((h.cpu as u8, h.pc, h.lr)).or_default() += 1;
+        }
+        let mut v: Vec<_> = counts.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let line: Vec<String> =
+            v.iter().take(30).map(|((c, pc, lr), n)| format!("{c}:{pc:08x}:{lr:08x}x{n}")).collect();
+        eprintln!("rwatch@frame {}: {}", self.total_frames, line.join(" "));
     }
 
     fn flush_save(&mut self) {
@@ -357,7 +377,32 @@ impl ApplicationHandler for App {
     }
 }
 
-pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
+pub fn run_windowed(mut nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
+    // Debug aid: NDS_RWATCH=addr:len (hex or decimal) logs which guest code reads that range and prints a
+    // per-pc summary to stderr every 300 frames (see App::rwatch_report).
+    if let Some(v) = std::env::var_os("NDS_RWATCH") {
+        let v = v.to_string_lossy().into_owned();
+        let num = |s: &str| {
+            let s = s.trim();
+            match s.strip_prefix("0x") {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => s.parse().ok(),
+            }
+        };
+        if let Some((Some(addr), Some(len))) = v.split_once(':').map(|(a, l)| (num(a), num(l))) {
+            nds.bus.rwatch = Some(Box::new(nds::bus::Watch {
+                addr,
+                len,
+                pc: [0; 2],
+                lr: [0; 2],
+                sp: [0; 2],
+                log: Vec::new(),
+            }));
+            eprintln!("rwatch: {addr:#x}+{len:#x}");
+        } else {
+            eprintln!("NDS_RWATCH expects addr:len, got {v:?}");
+        }
+    }
     let audio = if opts.no_audio { None } else { AudioOut::new() };
     let el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
@@ -385,6 +430,8 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         save_writer,
         stat_t: now,
         stat_frames: 0,
+        total_frames: 0,
+        rwatch_summary: std::env::var_os("NDS_RWATCH").is_some(),
         abuf: Vec::new(),
     };
     el.run_app(&mut app).map_err(|e| e.to_string())?;

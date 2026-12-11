@@ -1,0 +1,6 @@
+Driver for the PH Mountain Passage (dngn_first, area 0x27) block-room work (not part of the build; needs the user's save copy, never committed).
+- `srv2.py NAME BIN ROM SAV BOOT.py` runs the game in NDS_INTERACTIVE mode behind /tmp/atk/NAME.sock and executes BOOT.py first (it may use `cmd()`); `cl.py` is the client (`use('aph')`, `c(cmd)`, `run`, `shot`, `peek`, `pad`...). Never kill a client mid-request (it wedges the server; kill the server by PID only).
+- `bootmp2.py`: file 1 -> Start -> Adventure on a save whose file 1 is in the passage (the game resumes at the south entrance of dngn_first), pokes item bits/counts every 20 frames during the load so bombs exist (bit 4 of 0x21ba604, bomb count bytes 0x21ba678..0x21ba68f = 9; equip: u16 R4+0x20 = 20 then u32 R4 = 4), snapshot `atk_mp3`.
+- Boulders block the passage 1/3 of the way: tap the bomb icon (242,14), tap near Link, the bomb is placed and explodes after ~330 frames (walk away).
+- `nav.py`: greedy walk along the top-screen map marker (`goto(x,y)`), waypoints (104,138) boulders, (126,128), (128,105), (128,78), (128,66) = the small-key door. `keyscan.py` brute-forces RAM windows (poke 1) to find the key counter: not found yet.
+- Hits to ignore: 0x21ba780-0x21ba7ff (map file name string), 0x21b2e00 (location record), 0x21c0234/55 (object corruption).
