@@ -32,6 +32,8 @@ pub struct WindowOpts {
     pub pad: PadProfile,
     /// The game's touch hotspots (enables focus navigation in menus); called once per frame.
     pub hotspots: Option<HotspotProvider>,
+    /// Link's position on the touch screen (the spin attack circles him); called once per frame.
+    pub link: Option<crate::LinkProvider>,
 }
 
 impl Default for WindowOpts {
@@ -45,6 +47,7 @@ impl Default for WindowOpts {
             fullscreen: false,
             pad: PadProfile::default(),
             hotspots: None,
+            link: None,
         }
     }
 }
@@ -108,6 +111,10 @@ impl App {
         if let Some(p) = self.opts.hotspots.as_mut() {
             let spots = p(&self.nds);
             self.pad.set_hotspots(&spots);
+        }
+        if let Some(p) = self.opts.link.as_mut() {
+            let at = p(&self.nds);
+            self.pad.set_link(at);
         }
         self.abuf.clear();
         self.nds.drain_audio(&mut self.abuf);

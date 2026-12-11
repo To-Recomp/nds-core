@@ -42,7 +42,7 @@ ST: `[0x0204a0f0]+0xdec` = input object, `+0x120` held, `+0x122` pressed.
 ## Verified headless (patched dumps, interpreter and `lifted` with a reduced block set)
 - PH: file select -> Adventure -> Mercay beach; `run N 0x40/0x10/0x80/0x50` walks Link up/right/down/diagonal (PNG + map marker moved).
 - ST: house -> `poke 0x2366480/0x2392060 25` -> hold Down (0x80) walks out of the door into the Forest Temple (`Floor 2`), all 8 directions in the house.
-- Pad: with the stick held (`pad 40 0 0 1.0`) the pen stays up (`touch=None`); `x` (spin), `a`/`b` (slashes) and `y` (Menu) then draw
+- Pad: with the stick held (`pad 40 0 0 1.0`) the pen stays up (`touch=None`); `lb` (spin) and `y` (Menu) then draw
   complete strokes starting from pen-up while the D-pad key stays down: PH touch struct `0x027e0d84` (`{down, y, x}`) shows the full 24-point
   circle sampled every other frame while `0x027e05f8` held = 0x40; ST: `y` opened the Menu bar while Link kept walking.
 - Hotspot providers work unchanged on both patched dumps (PH file select, mode select, Menu bar; ST HUD and menu bar).

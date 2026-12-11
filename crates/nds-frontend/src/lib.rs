@@ -8,6 +8,7 @@ pub mod gamepad;
 pub mod headless;
 pub mod hotspot;
 pub mod input;
+pub mod link;
 pub mod resample;
 pub mod save;
 pub mod windowed;
@@ -15,6 +16,7 @@ pub mod windowed;
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
 pub use gamepad::PadProfile;
 pub use hotspot::{Hotspot, HotspotProvider};
+pub use link::LinkProvider;
 pub use windowed::{run_windowed, WindowOpts};
 
 /// Framebuffer geometry: 256x384, top screen first.

@@ -39,14 +39,21 @@ Back arrow (0,162)-(18,191), Save, Collection, (empty slot), Map: class 0x020e89
 Choice prompt: the bottom choice. Otherwise `mark_back_corner`: hotspot touching the bottom-left corner (x0<=8, y1>=184).
 
 ## Pad (gamepad.rs)
-Layout (printed letters): RB = vertical slash, RT = horizontal slash, LB = spin, LT = pen at the free cursor (right stick), Y = Menu tap,
-X = microphone blow, A / B = the game's A / B keys (interact / roll on the D-pad patch) and, in a menu with hotspots, confirm / back,
-R3 = cursor mode, Start = Start; Select and the other keys are not forwarded. Slashes are centred 30 px in front of Link in the last
-walked direction (stick or D-pad based, 8 directions; the real facing angle was not located in RAM). In gameplay the left stick never
-touches the pen: on the D-pad patched dumps (variant `dpad`, `PadProfile::walk_keys`) it presses the D-pad keys (8 directions), on the retail
-ROMs it does nothing (docs/playtest/WALK.md). Any stroke starting while the pen is down is preceded by 4 pen-up frames; a stroke from pen-up
-starts at once, also while a walk key is held. In focus mode the crosshair is hidden unless the free cursor is used.
-Interactive `pad N keys lx ly [a b y rb rt lb lt r3]` mirrors that layout (edge-triggered like on the real pad).
+Layout (printed letters): LB = spin attack (circle around Link), LT = pen at the free cursor (right stick), Y = Menu tap,
+X = microphone blow, A / B = the game's A / B keys (sword slashes, interact / roll on the D-pad patch) and, in a menu with hotspots,
+confirm / back, R3 = cursor mode, Start = Start; RB / RT are unmapped (the A key already slashes); Select and the other keys are not
+forwarded. In gameplay the left stick never touches the pen: on the D-pad patched dumps (variant `dpad`, `PadProfile::walk_keys`) it presses
+the D-pad keys (8 directions), on the retail ROMs it does nothing (docs/playtest/WALK.md). Any stroke starting while the pen is down is
+preceded by 4 pen-up frames; a stroke from pen-up starts at once, also while a walk key is held. In focus mode the crosshair is hidden unless
+the free cursor is used.
+Dialogue boxes: while a dialogue is up the touch screen is a "menu" (3D world gone) and the HUD's Menu button widget stays alive (ST; PH has
+no hotspot at all). A screen whose only hotspots are the Menu button (`PadProfile::menu`) is NOT navigated by focus: A taps the text box
+(128,150; works in both games, PH y 130..190, ST y 111..172) and the DS A key is withheld (no double advance). Once the free cursor was moved
+A clicks the cursor instead. Before this, A clicked the focused Menu button (opened the Menu over the dialogue) and masked the DS A key.
+Spin: the circle is centred on Link's screen position when the game crate supplies it (`WindowOpts::link` / `HeadlessOpts::link`, PH:
+`crates/runtime/src/link.rs`, see SPIN.md), else on the screen centre; it ignores the free cursor.
+Interactive `pad N keys lx ly [a b y lb lt r3]` mirrors that layout (edge-triggered like on the real pad; `a` / `b` also press the DS keys);
+interactive `link` prints the provider's value.
 
 ## Verified (overlays checked against PNGs)
 PH: file select (3), file options Copy/Erase/Start/back (5), mode select (5), name entry (tabs, 49 keys, Cancel, OK).

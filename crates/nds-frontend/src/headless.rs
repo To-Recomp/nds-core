@@ -21,6 +21,8 @@ pub struct HeadlessOpts {
     pub save_path: Option<PathBuf>,
     /// Game-specific touch hotspots (interactive mode: `hotspots` / `hshot` commands).
     pub hotspots: Option<crate::hotspot::HotspotProvider>,
+    /// Link's screen position (interactive `pad` / `link` commands).
+    pub link: Option<crate::link::LinkProvider>,
     /// Pad profile of the game (interactive `pad` command).
     pub pad: crate::gamepad::PadProfile,
 }
@@ -165,6 +167,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
     nds.bus.debug_keep_3d(true);
     let mut t3d_log = Touch3dLog::open();
     let mut spots: Vec<crate::hotspot::Hotspot> = Vec::new();
+    let mut link_at: Option<(u8, u8)> = None;
     let mut pad = crate::gamepad::PadMapper::new(opts.pad);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -185,24 +188,26 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     if let Some(p) = opts.hotspots.as_mut() {
                         spots = p(&nds);
                     }
+                    if let Some(p) = opts.link.as_mut() {
+                        link_at = p(&nds);
+                    }
                 }
                 println!("ok frame {frames}");
             }
             ["pad", n, k, lx, ly, held @ ..] => {
                 // Drive the real pad mapper: N frames with DS keys K, left stick (LX, LY; y up) and held
-                // buttons from `a` `b` `y` `rb` `rt` `lb` `lt` `r3` (same layout as the real pad: RB/RT =
-                // slashes, LB = spin, LT = pen at the cursor, A confirm, B back, Y = Menu, R3 = cursor
+                // buttons from `a` `b` `y` `lb` `lt` `r3` (same layout as the real pad: LB = spin, LT = pen at
+                // the cursor, A = confirm + DS A key, B = back + DS B key, Y = Menu, R3 = cursor
                 // mode); the game's hotspots feed the focus navigation. Gestures are edge-triggered
                 // (held = one gesture), like on the real pad.
                 let (a, b) = (held.contains(&"a"), held.contains(&"b"));
                 let mut out = String::new();
+                pad.set_link(link_at);
                 for _ in 0..num(n) {
                     let i = crate::gamepad::PadInput {
-                        keys: num(k) as u16,
+                        keys: num(k) as u16 | if a { crate::input::KEY_A } else { 0 } | if b { crate::input::KEY_B } else { 0 },
                         walk: (lx.parse().unwrap_or(0.0), ly.parse().unwrap_or(0.0)),
                         pen: held.contains(&"lt"),
-                        slash_v: held.contains(&"rb"),
-                        slash_h: held.contains(&"rt"),
                         spin: held.contains(&"lb"),
                         menu: held.contains(&"y"),
                         toggle: held.contains(&"r3"),
@@ -219,10 +224,15 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         spots = p(&nds);
                         pad.set_hotspots(&spots);
                     }
+                    if let Some(p) = opts.link.as_mut() {
+                        link_at = p(&nds);
+                        pad.set_link(link_at);
+                    }
                     out = format!("focus={:?} touch={:?} keys={:#x}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys);
                 }
                 println!("ok frame {frames} {out}");
             }
+            ["link"] => println!("{link_at:?}"),
             ["hotspots"] => {
                 let l: Vec<String> = spots
                     .iter()
