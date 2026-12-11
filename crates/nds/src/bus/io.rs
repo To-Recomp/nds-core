@@ -436,6 +436,11 @@ impl Bus {
         self.keypad_irq_check();
     }
 
+    /// Host-side microphone: `true` makes the mic ADC return loud noise (blowing), `false` silence.
+    pub fn set_mic_blow(&mut self, blow: bool) {
+        self.spi.mic_blow = blow;
+    }
+
     fn keypad_irq_check(&mut self) {
         for c in 0..2 {
             let k = self.keycnt[c];

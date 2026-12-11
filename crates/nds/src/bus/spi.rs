@@ -79,6 +79,9 @@ pub struct Spi {
     ts_cmd_pending: bool,
     ts_shift: u16,
     pub touch: Option<(u8, u8)>,
+    /// Host-side "blow into the microphone": the mic ADC then returns loud noise instead of silence.
+    pub mic_blow: bool,
+    mic_lfsr: u32,
     /// Number of X/Y conversions started by the ARM7 (debug statistics).
     pub touch_samples: u64,
 }
@@ -99,6 +102,8 @@ impl Spi {
             ts_cmd_pending: false,
             ts_shift: 0,
             touch: None,
+            mic_blow: false,
+            mic_lfsr: 0x1234_5678,
             touch_samples: 0,
         }
     }
@@ -213,7 +218,19 @@ impl Spi {
         self.fw[a..e].fill(0xFF);
     }
 
-    fn adc(&self, ch: u8) -> u16 {
+    fn adc(&mut self, ch: u8) -> u16 {
+        if ch == 6 {
+            // AUX/microphone: silent mid-scale, or loud noise while the host "blows".
+            if !self.mic_blow {
+                return 0x800;
+            }
+            let mut x = self.mic_lfsr;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.mic_lfsr = x;
+            return (0x800 + (x % 0xE00) as i32 - 0x700) as u16;
+        }
         match (ch, self.touch) {
             (1, Some((_, y))) => 0x100 + 18 * y as u16,
             (5, Some((x, _))) => 0x100 + 14 * x as u16,
@@ -221,7 +238,6 @@ impl Spi {
             (5, None) => 0,
             (3, Some(_)) => 0x100,
             (4, Some(_)) => 0x700,
-            (6, _) => 0x800, // AUX/microphone: silent mid-scale
             _ => 0,
         }
     }
@@ -526,6 +542,25 @@ mod tests {
             let v = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
             assert_eq!(v, 0x800);
         }
+    }
+
+    #[test]
+    fn microphone_blow_returns_loud_noise_around_mid_scale() {
+        let mut s = Spi::new();
+        s.mic_blow = true;
+        let mut lo = u16::MAX;
+        let mut hi = 0;
+        for _ in 0..200 {
+            let r = spi_xfer(&mut s, 2, &[0xE4, 0x00, 0x00]);
+            let v = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        assert!(hi - lo > 0x800, "range {lo:#x}..{hi:#x}");
+        assert!(lo < 0x800 && hi > 0x800);
+        s.mic_blow = false;
+        let r = spi_xfer(&mut s, 2, &[0xE4, 0x00, 0x00]);
+        assert_eq!(((r[1] as u16) << 5) | (r[2] as u16 >> 3), 0x800);
     }
 
     fn rtc_send(rtc: &mut Rtc, byte: u8, msb_first: bool) {

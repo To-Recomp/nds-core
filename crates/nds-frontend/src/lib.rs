@@ -3,6 +3,7 @@
 //! Game crates attach their `CodeProvider` with `nds.set_code_provider(..)` and then call
 //! [`run_windowed`] or [`run_headless`].
 pub mod audio;
+pub mod gamepad;
 pub mod headless;
 pub mod input;
 pub mod resample;

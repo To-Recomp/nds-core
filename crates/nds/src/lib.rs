@@ -115,6 +115,11 @@ impl Nds {
         self.bus.set_input(keys, touch);
     }
 
+    /// Host-side microphone: `true` = blowing into the mic (loud noise), `false` = silence.
+    pub fn set_mic_blow(&mut self, blow: bool) {
+        self.bus.set_mic_blow(blow);
+    }
+
     /// Save data if modified since last call.
     pub fn take_save(&mut self) -> Option<Vec<u8>> {
         self.bus.take_save()

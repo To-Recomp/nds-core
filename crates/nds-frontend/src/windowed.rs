@@ -1,6 +1,7 @@
 //! winit + softbuffer window with cpal audio and frame pacing.
 use crate::audio::AudioOut;
 use crate::input::{map_key, window_to_touch, Layout};
+use crate::gamepad::{Gamepad, PadOutput};
 use crate::save::SaveWriter;
 use crate::{FB_H, FB_W, FPS};
 use std::num::NonZeroU32;
@@ -49,6 +50,10 @@ struct App {
     ctx: Option<softbuffer::Context<Arc<Window>>>,
     audio: Option<AudioOut>,
     keys: u16,
+    pad: Gamepad,
+    /// Pad cursor position to draw on the touch screen (when used recently).
+    pad_cursor: Option<(u8, u8)>,
+    focused: bool,
     mouse: PhysicalPosition<f64>,
     touching: bool,
     /// Frames the pen stays down after a press even if the button is already released again:
@@ -83,8 +88,12 @@ impl App {
     }
 
     fn step_frame(&mut self) {
-        let t = self.touch();
-        self.nds.set_input(self.keys, t);
+        let pad = self.pad.poll();
+        let pad = if self.focused { pad } else { PadOutput::default() };
+        self.pad_cursor = pad.cursor;
+        let t = self.touch().or(pad.touch);
+        self.nds.set_input(self.keys | pad.keys, t);
+        self.nds.set_mic_blow(pad.blow);
         self.nds.run_frame();
         self.abuf.clear();
         self.nds.drain_audio(&mut self.abuf);
@@ -130,7 +139,31 @@ impl App {
                 *d = src[sx as usize] & 0x00FF_FFFF;
             }
         }
+        if let Some((cx, cy)) = self.pad_cursor {
+            let x = ox as f64 + (cx as f64 + 0.5) * l.scale;
+            let y = oy as f64 + (192.0 + cy as f64 + 0.5) * l.scale;
+            draw_cross(&mut buf[..], ww, wh, x as i32, y as i32, (l.scale * 4.0).max(5.0) as i32);
+        }
         let _ = buf.present();
+    }
+}
+
+/// Plus-shaped cursor with a black outline, clipped to the buffer.
+fn draw_cross(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, arm: i32) {
+    let mut put = |px: i32, py: i32, c: u32| {
+        if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+            buf[py as usize * w + px as usize] = c;
+        }
+    };
+    for d in -arm..=arm {
+        for t in -1..=1 {
+            put(x + d, y + t, 0x000000);
+            put(x + t, y + d, 0x000000);
+        }
+    }
+    for d in -arm..=arm {
+        put(x + d, y, 0xFFFFFF);
+        put(x, y + d, 0xFFFFFF);
     }
 }
 
@@ -183,6 +216,7 @@ impl ApplicationHandler for App {
                 el.exit();
             }
             WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::Focused(f) => self.focused = f,
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let pressed = event.state == ElementState::Pressed;
@@ -289,6 +323,9 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         ctx: None,
         audio,
         keys: 0,
+        pad: Gamepad::new(),
+        pad_cursor: None,
+        focused: true,
         mouse: PhysicalPosition::new(0.0, 0.0),
         touching: false,
         touch_hold: 0,
