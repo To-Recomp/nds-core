@@ -190,20 +190,24 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             }
             ["pad", n, k, lx, ly, held @ ..] => {
                 // Drive the real pad mapper: N frames with DS keys K, left stick (LX, LY; y up) and held
-                // buttons from `a` `b` `x` `y` `l3` `rt`; the game's hotspots feed the focus navigation.
-                // `x`/`y`/`a`/`b` are edge-triggered gestures (held = one gesture), like on the real pad.
+                // buttons from `a` `b` `y` `rb` `rt` `lb` `lt` `r3` (same layout as the real pad: RB/RT =
+                // slashes, LB = spin, LT = pen at the cursor, A confirm, B back, Y = Menu, R3 = cursor
+                // mode); the game's hotspots feed the focus navigation. Gestures are edge-triggered
+                // (held = one gesture), like on the real pad.
                 let (a, b) = (held.contains(&"a"), held.contains(&"b"));
                 let mut out = String::new();
                 for _ in 0..num(n) {
                     let i = crate::gamepad::PadInput {
                         keys: num(k) as u16,
                         walk: (lx.parse().unwrap_or(0.0), ly.parse().unwrap_or(0.0)),
-                        pen: held.contains(&"rt"),
-                        slash_v: a,
-                        slash_h: b,
-                        spin: held.contains(&"x"),
+                        pen: held.contains(&"lt"),
+                        slash_v: held.contains(&"rb"),
+                        slash_h: held.contains(&"rt"),
+                        spin: held.contains(&"lb"),
                         menu: held.contains(&"y"),
-                        toggle: held.contains(&"l3"),
+                        toggle: held.contains(&"r3"),
+                        confirm: a,
+                        back: b,
                         menu_screen: !nds.touch_screen_is_3d(),
                         ..Default::default()
                     };

@@ -1,24 +1,23 @@
 //! Gamepad support: DS buttons, a stylus emulated with sticks and gestures, a mic "blow" button.
 //!
-//! Layout (Xbox-style pad; face buttons are mapped by physical position like the DS ones and are
-//! NOT forwarded as DS keys: they only trigger gestures / menu actions; the games map A to the
-//! map swap and similar):
+//! Layout (8BitDo / Xbox-style pad, buttons by their printed letters):
 //! - gameplay (3D world on the touch screen): the left stick presses the DS D-pad keys (8 directions)
 //!   when the game walks Link with the D-pad ([`PadProfile::walk_keys`], the "D-Pad patched" dumps;
 //!   the retail games only walk by pen and get no walk input). The pen is NEVER used for walking, so
-//!   stylus gestures always start from a pen-up state. A = vertical slash, B = horizontal slash (both
-//!   centred a little in front of Link, in the direction he last walked), X = spin attack (circle
-//!   around Link), Y = tap the game's Menu button.
-//! - menus (touch screen without the 3D world, hotspots known): left stick or D-pad move the focus
-//!   from button to button, A clicks the focused button, B clicks the "back" button, Y taps Menu.
-//! - right stick = free cursor on the touch screen; RT or RB = pen down at the cursor (always available).
-//! - L3 = toggle cursor mode (left stick moves the cursor, A clicks at it); LT = blow into the microphone.
-//! - D-pad, Start, Select and LB (DS L) are forwarded as DS keys.
+//!   stylus gestures always start from a pen-up state.
+//! - combat on the shoulders: RB = vertical slash, RT = horizontal slash (both centred a little in
+//!   front of Link, in the direction he last walked), LB = spin attack (circle around Link).
+//! - A / B = the game's A / B keys (interact, roll with the D-pad patch); in a menu with known
+//!   hotspots A clicks the focused button and B clicks the "back" button (or "No" in a prompt).
+//! - Y = tap the game's Menu button; X = blow into the microphone; Start = Start. Select is unused.
+//! - menus (touch screen without the 3D world): left stick or D-pad move the focus from button to button.
+//! - right stick = free cursor on the touch screen, LT = pen down at the cursor (always available);
+//!   R3 = toggle cursor mode (left stick moves the cursor, A clicks at it).
 //!
 //! Before any stroke that would start while the pen is down the pen is released for a few frames
 //! (the games see a new stroke, not one continuous drag). [`PadMapper`] is pure (no pad library),
 //! so it is unit-tested; [`Gamepad`] feeds it from `gilrs`.
-use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_L, KEY_LEFT, KEY_RIGHT, KEY_SELECT};
+use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_LEFT, KEY_RIGHT};
 use crate::input::{KEY_START, KEY_UP};
 use crate::focus::{stick_dir, Dir, FocusNav};
 use crate::hotspot::Hotspot;
@@ -81,6 +80,9 @@ pub struct PadInput {
     pub menu: bool,
     /// Toggle cursor mode for the left stick (edge-triggered).
     pub toggle: bool,
+    /// Menu confirm / back (edge-triggered): A and B.
+    pub confirm: bool,
+    pub back: bool,
     /// The touch screen does not show the 3D world (menus, file select, ...).
     pub menu_screen: bool,
 }
@@ -126,7 +128,7 @@ pub struct PadMapper {
     /// Gesture being drawn: (kind, frame index, centre).
     gesture: Option<(Gesture, u32, (f32, f32))>,
     /// Previous state of the edge-triggered buttons: slash_v, slash_h, spin, menu, toggle.
-    prev: [bool; 5],
+    prev: [bool; 7],
     /// Cursor mode forced on with L3 (otherwise it follows the menu context).
     forced: bool,
     /// The touch screen shows a menu (debounced `menu_screen`): left stick = cursor, A = click.
@@ -180,7 +182,7 @@ impl PadMapper {
             was_down: false,
             visible: 0,
             gesture: None,
-            prev: [false; 5],
+            prev: [false; 7],
             forced: false,
             menu_ctx: false,
             ctx_frames: 0,
@@ -223,10 +225,10 @@ impl PadMapper {
     }
 
     pub fn frame(&mut self, i: &PadInput) -> PadOutput {
-        let now = [i.slash_v, i.slash_h, i.spin, i.menu, i.toggle];
+        let now = [i.slash_v, i.slash_h, i.spin, i.menu, i.toggle, i.confirm, i.back];
         let pressed = |n: usize| now[n] && !self.prev[n];
-        let (p_v, p_h, p_spin, p_menu, p_toggle) =
-            (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4));
+        let (p_v, p_h, p_spin, p_menu, p_toggle, p_confirm, p_back) =
+            (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4), pressed(5), pressed(6));
         self.prev = now;
 
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
@@ -297,9 +299,9 @@ impl PadMapper {
         let started = if p_menu {
             Some(Gesture::Menu)
         } else if nav_active {
-            let target = if p_v {
+            let target = if p_confirm {
                 self.nav.focused()
-            } else if p_h {
+            } else if p_back {
                 self.hotspots.iter().find(|h| h.back).copied()
             } else {
                 None
@@ -307,7 +309,7 @@ impl PadMapper {
             click_at = target.map(|h| (h.center().0 as f32, h.center().1 as f32));
             click_at.map(|_| Gesture::Click)
         } else if self.menu_ctx {
-            p_v.then_some(Gesture::Click)
+            p_confirm.then_some(Gesture::Click)
         } else if p_spin {
             Some(Gesture::Spin)
         } else if p_h {
@@ -499,9 +501,9 @@ impl Gamepad {
                 (Button::DPadDown, KEY_DOWN),
                 (Button::DPadLeft, KEY_LEFT),
                 (Button::DPadRight, KEY_RIGHT),
-                (Button::LeftTrigger, KEY_L),
+                (Button::South, KEY_A),
+                (Button::East, KEY_B),
                 (Button::Start, KEY_START),
-                (Button::Select, KEY_SELECT),
             ];
             for (b, k) in map {
                 if p.is_pressed(b) {
@@ -517,13 +519,18 @@ impl Gamepad {
             if len2((cx, cy)) > len2(i.cursor) {
                 i.cursor = (cx, cy);
             }
-            i.pen |= p.is_pressed(Button::RightTrigger2) || p.is_pressed(Button::RightTrigger);
-            i.blow |= p.is_pressed(Button::LeftTrigger2);
-            i.slash_v |= p.is_pressed(Button::East);
-            i.slash_h |= p.is_pressed(Button::South);
-            i.spin |= p.is_pressed(Button::North);
-            i.menu |= p.is_pressed(Button::West);
-            i.toggle |= p.is_pressed(Button::LeftThumb);
+            // Combat on the shoulders, the stylus on LT (left index while the right thumb moves the
+            // cursor), X = microphone, Y = Menu, A/B = the game's A/B (interact, roll) and, in a menu,
+            // confirm / back. R3 toggles cursor mode.
+            i.pen |= p.is_pressed(Button::LeftTrigger2);
+            i.blow |= p.is_pressed(Button::West);
+            i.slash_v |= p.is_pressed(Button::RightTrigger);
+            i.slash_h |= p.is_pressed(Button::RightTrigger2);
+            i.spin |= p.is_pressed(Button::LeftTrigger);
+            i.menu |= p.is_pressed(Button::North);
+            i.confirm |= p.is_pressed(Button::South);
+            i.back |= p.is_pressed(Button::East);
+            i.toggle |= p.is_pressed(Button::RightThumb);
         }
         i.menu_screen = menu_screen;
         self.mapper.frame(&i)
@@ -603,8 +610,8 @@ mod tests {
     #[test]
     fn walk_keys_add_to_the_real_buttons_and_only_when_the_game_walks_by_keys() {
         let mut m = walker();
-        let o = m.frame(&PadInput { walk: (1.0, 0.0), keys: KEY_START | KEY_L, ..Default::default() });
-        assert_eq!(o.keys, KEY_START | KEY_L | KEY_RIGHT);
+        let o = m.frame(&PadInput { walk: (1.0, 0.0), keys: KEY_START | KEY_A, ..Default::default() });
+        assert_eq!(o.keys, KEY_START | KEY_A | KEY_RIGHT);
         // The retail games walk by pen only: the stick does nothing there (and no pen either).
         let o = PadMapper::default().frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
         assert_eq!((o.keys, o.touch), (0, None));
@@ -818,7 +825,7 @@ mod tests {
         let c = o.cursor.expect("cursor visible in a menu");
         assert!(c.0 > 128, "{c:?}");
         // A clicks at the cursor for the minimum tap duration.
-        let mut pts = vec![m.frame(&PadInput { slash_v: true, menu_screen: true, ..Default::default() }).touch];
+        let mut pts = vec![m.frame(&PadInput { confirm: true, menu_screen: true, ..Default::default() }).touch];
         pts.extend((0..20).map(|_| m.frame(&menu((0.0, 0.0))).touch));
         let clicks: Vec<_> = pts.iter().flatten().collect();
         assert_eq!(clicks.len(), SLASH_FRAMES as usize);
@@ -895,7 +902,7 @@ mod tests {
         // The left stick no longer moves a free cursor.
         assert_eq!(o.touch, None);
         // A presses the centre of the focused button for at least the minimum tap time.
-        let pts = click_path(&mut m, PadInput { slash_v: true, keys: KEY_A, ..Default::default() });
+        let pts = click_path(&mut m, PadInput { confirm: true, keys: KEY_A, ..Default::default() });
         assert_eq!(pts.len(), SLASH_FRAMES as usize);
         assert!(pts.iter().all(|&p| p == (129, 171)), "{pts:?}");
     }
@@ -903,13 +910,13 @@ mod tests {
     #[test]
     fn b_clicks_the_back_hotspot_and_does_nothing_without_one() {
         let mut m = nav_mapper();
-        let pts = click_path(&mut m, PadInput { slash_h: true, ..Default::default() });
+        let pts = click_path(&mut m, PadInput { back: true, ..Default::default() });
         assert_eq!(pts.len(), SLASH_FRAMES as usize);
         assert!(pts.iter().all(|&p| p == (14, 176)), "{pts:?}");
         let mut no_back = menu_spots();
         no_back.pop();
         m.set_hotspots(&no_back);
-        assert!(click_path(&mut m, PadInput { slash_h: true, ..Default::default() }).is_empty());
+        assert!(click_path(&mut m, PadInput { back: true, ..Default::default() }).is_empty());
     }
 
     #[test]
