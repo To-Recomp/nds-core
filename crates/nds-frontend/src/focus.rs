@@ -45,8 +45,8 @@ fn center2(h: &Hotspot) -> (i32, i32) {
 ///
 /// Candidates must have their centre beyond the current one along `d` (and within 45 degrees of it,
 /// unless their extents overlap the current one on the perpendicular axis). The best is the one with
-/// the smallest `gap along d + 2 * perpendicular offset of the centres`; a candidate whose extent
-/// overlaps the current one on the perpendicular axis pays half the perpendicular offset, so a
+/// the smallest `along d + 4 * perpendicular offset of the centres`; a candidate whose extent
+/// overlaps the current one on the perpendicular axis pays a quarter of that, so a
 /// neighbour in the same row/column beats a nearer but diagonal one. Ties go to the earlier
 /// hotspot in reading order (the list is sorted by the provider; otherwise to the lower index).
 pub fn next_focus(spots: &[Hotspot], cur: usize, d: Dir) -> Option<usize> {
@@ -69,7 +69,7 @@ pub fn next_focus(spots: &[Hotspot], cur: usize, d: Dir) -> Option<usize> {
         if along <= 0 || (!overlap && perp > along) {
             continue;
         }
-        let score = along + if overlap { perp } else { perp * 2 };
+        let score = along + if overlap { perp } else { perp * 4 };
         if best.map_or(true, |(s, _)| score < s) {
             best = Some((score, i));
         }

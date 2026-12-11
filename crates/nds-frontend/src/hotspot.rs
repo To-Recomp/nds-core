@@ -51,6 +51,72 @@ pub fn mark_back_corner(spots: &mut [Hotspot]) {
 /// `run_frame`, so a provider may keep per-frame state (e.g. which widgets were updated lately).
 pub type HotspotProvider = Box<dyn FnMut(&nds::Nds) -> Vec<Hotspot>>;
 
+fn rgb(p: u32) -> [i32; 3] {
+    [((p >> 16) & 255) as i32, ((p >> 8) & 255) as i32, (p & 255) as i32]
+}
+
+/// Touch-screen pixel (x, y) of a 256x384 framebuffer.
+fn touch_px(fb: &[u32], x: i32, y: i32) -> Option<[i32; 3]> {
+    if (0..256).contains(&x) && (0..192).contains(&y) {
+        fb.get((192 + y as usize) * 256 + x as usize).map(|&p| rgb(p))
+    } else {
+        None
+    }
+}
+
+/// True when the rectangle shows nothing of its own: its pixels match the ring of 3 pixels around it
+/// (an empty menu slot on the flat bar, a transparent widget). Rectangles without a ring on screen
+/// (covering the screen) are never empty.
+pub fn looks_empty(fb: &[u32], h: &Hotspot) -> bool {
+    let (x0, y0, x1, y1) = (h.x0 as i32, h.y0 as i32, h.x1 as i32, h.y1 as i32);
+    let (mut sum, mut n) = ([0i32; 3], 0i32);
+    for y in (y0 - 3)..=(y1 + 3) {
+        for x in (x0 - 3)..=(x1 + 3) {
+            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                continue;
+            }
+            if let Some(c) = touch_px(fb, x, y) {
+                (0..3).for_each(|i| sum[i] += c[i]);
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return false;
+    }
+    let mean = [sum[0] / n, sum[1] / n, sum[2] / n];
+    // Compare the interior only (separators and borders drawn on the rectangle's edge don't count).
+    let (ix, iy) = (if x1 - x0 > 12 { 3 } else { 0 }, if y1 - y0 > 12 { 3 } else { 0 });
+    let (mut diff, mut total) = (0i32, 0i32);
+    for y in (y0 + iy)..=(y1 - iy) {
+        for x in (x0 + ix)..=(x1 - ix) {
+            if let Some(c) = touch_px(fb, x, y) {
+                total += 1;
+                if (0..3).map(|i| (c[i] - mean[i]).abs()).sum::<i32>() > 60 {
+                    diff += 1;
+                }
+            }
+        }
+    }
+    total > 0 && diff * 100 < total * 6
+}
+
+/// True when at least `percent` % of the rectangle's pixels are near white (speech / choice bubbles).
+pub fn mostly_white(fb: &[u32], h: &Hotspot, percent: i32) -> bool {
+    let (mut white, mut total) = (0, 0);
+    for y in h.y0 as i32..=h.y1 as i32 {
+        for x in h.x0 as i32..=h.x1 as i32 {
+            if let Some(c) = touch_px(fb, x, y) {
+                total += 1;
+                if c.iter().all(|&v| v >= 235) {
+                    white += 1;
+                }
+            }
+        }
+    }
+    total > 0 && white * 100 >= total * percent
+}
+
 /// Outlines `spots` on the touch screen half of a 256x384 `0x00RRGGBB` framebuffer: green, the
 /// back button yellow, the `focus` one thick red.
 pub fn draw_overlay(fb: &mut [u32], spots: &[Hotspot], focus: Option<usize>) {
@@ -99,6 +165,22 @@ mod tests {
         let mut w = vec![Hotspot::new(17, 42, 241, 94), Hotspot::new(106, 163, 166, 191)];
         mark_back_corner(&mut w);
         assert!(w.iter().all(|h| !h.back));
+    }
+
+    #[test]
+    fn empty_and_white_regions_are_detected() {
+        let mut fb = vec![0x0030_9040u32; 256 * 384];
+        let at = |x: usize, y: usize| (192 + y) * 256 + x;
+        // A button: lighter box with a border on the flat bar.
+        for y in 170..190 {
+            for x in 20..60 {
+                fb[at(x, y)] = if x == 20 || x == 59 || y == 170 || y == 189 { 0x00ff_8000 } else { 0x00ff_ffff };
+            }
+        }
+        assert!(!looks_empty(&fb, &Hotspot::new(20, 170, 59, 189)));
+        assert!(mostly_white(&fb, &Hotspot::new(20, 170, 59, 189), 60));
+        assert!(looks_empty(&fb, &Hotspot::new(100, 170, 140, 189)));
+        assert!(!mostly_white(&fb, &Hotspot::new(100, 170, 140, 189), 20));
     }
 
     #[test]

@@ -1,23 +1,30 @@
 //! Gamepad support: DS buttons, a stylus emulated with sticks and gestures, a mic "blow" button.
 //!
-//! Layout (Xbox-style pad; face buttons are mapped by physical position like the DS ones):
-//! - left stick = "walk": a virtual pen near the screen centre in the stick's direction (Link
-//!   walks towards the pen; further from the centre = faster). In *cursor mode* the left stick
-//!   moves the cursor instead (menus, map, items).
-//! - right stick = free cursor on the touch screen; RT (or R3) = pen down at the cursor.
-//! - face buttons also press the matching DS key, and additionally draw a stylus gesture:
-//!   right (A) = vertical slash, bottom (B) = horizontal slash, top (X) = spin attack (circle),
-//!   left (Y) = tap the game's Menu button and toggle cursor mode.
-//! - L3 = toggle cursor mode; LT = blow into the microphone.
+//! Layout (Xbox-style pad; face buttons are mapped by physical position like the DS ones and are
+//! NOT forwarded as DS keys: they only trigger gestures / menu actions; the games map A to the
+//! map swap and similar):
+//! - gameplay (3D world on the touch screen): left stick = "walk", a virtual pen near the screen
+//!   centre in the stick's direction (Link walks towards the pen; further out = faster). A = vertical
+//!   slash, B = horizontal slash (both centred a little in front of Link, in the direction he last
+//!   walked), X = spin attack (circle around Link), Y = tap the game's Menu button.
+//! - menus (touch screen without the 3D world, hotspots known): left stick or D-pad move the focus
+//!   from button to button, A clicks the focused button, B clicks the "back" button, Y taps Menu.
+//! - right stick = free cursor on the touch screen; RT or RB = pen down at the cursor (always available).
+//! - L3 = toggle cursor mode (left stick moves the cursor, A clicks at it); LT = blow into the microphone.
+//! - D-pad, Start, Select and LB (DS L) are forwarded as DS keys.
 //!
-//! Slashes and the spin are drawn around the cursor when it was used recently, else around the
-//! screen centre (where the games keep Link). [`PadMapper`] is pure (no pad library), so it is
-//! unit-tested; [`Gamepad`] feeds it from `gilrs`.
-use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_L, KEY_LEFT, KEY_R, KEY_RIGHT, KEY_SELECT};
-use crate::input::{KEY_START, KEY_UP, KEY_X, KEY_Y};
+//! Before any stroke that would start while the pen is down the pen is released for a few frames
+//! (the games see a new stroke, not one continuous drag). [`PadMapper`] is pure (no pad library),
+//! so it is unit-tested; [`Gamepad`] feeds it from `gilrs`.
+use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_L, KEY_LEFT, KEY_RIGHT, KEY_SELECT};
+use crate::input::{KEY_START, KEY_UP};
 use crate::focus::{stick_dir, Dir, FocusNav};
 use crate::hotspot::Hotspot;
 
+/// Slash strokes are centred this far in front of Link (towards his facing direction).
+const SLASH_FRONT: f32 = 30.0;
+/// Frames the pen is released before a new stroke / change of pen source (games poll every 2-4 frames).
+const PEN_GAP: u32 = 4;
 /// Stick dead zone (radial) for the walk stick and the cursor stick.
 const WALK_DEADZONE: f32 = 0.30;
 const CURSOR_DEADZONE: f32 = 0.20;
@@ -127,6 +134,16 @@ pub struct PadMapper {
     /// Clickable rectangles of the touch screen (from the game); non-empty = focus navigation.
     hotspots: Vec<Hotspot>,
     nav: FocusNav,
+    /// Gesture waiting for its pen-up gap, with its centre.
+    pending: Option<(Gesture, (f32, f32))>,
+    /// Forced pen-up frames still to come before the next stroke starts.
+    gap: u32,
+    /// The pen was down in the last output.
+    out_down: bool,
+    /// What drove the pen last frame: 0 none, 1 gesture, 2 cursor pen, 3 walk.
+    src: u8,
+    /// Direction Link faces (unit, screen coordinates, y down; 8 directions): last significant walk stick direction.
+    facing: (f32, f32),
 }
 
 impl Default for PadMapper {
@@ -168,6 +185,24 @@ impl PadMapper {
             ctx_frames: 0,
             hotspots: Vec::new(),
             nav: FocusNav::new(),
+            pending: None,
+            gap: 0,
+            out_down: false,
+            src: 0,
+            facing: (0.0, 1.0),
+        }
+    }
+
+    /// Where a stroke is centred: the cursor when it is in use; else the slashes a little in front of
+    /// Link (in his facing direction, so they cross the spot where an enemy in front would be) and
+    /// everything else on Link (screen centre).
+    fn gesture_centre(&self, g: Gesture) -> (f32, f32) {
+        if self.visible > 0 {
+            return self.cursor;
+        }
+        match g {
+            Gesture::SlashV | Gesture::SlashH => (CENTER.0 + self.facing.0 * SLASH_FRONT, CENTER.1 + self.facing.1 * SLASH_FRONT),
+            _ => CENTER,
         }
     }
 
@@ -209,13 +244,21 @@ impl PadMapper {
         // Menu navigation: with hotspots the left stick / D-pad move a focus from button to button
         // (A clicks it, B clicks the back button); without hotspots, or after L3, the left stick
         // moves the free cursor instead. The right stick + RT cursor always works.
+        let cursor_mode = self.forced || self.menu_ctx;
+        // Link's facing: the last significant walk direction (not while the stick drives a cursor).
+        if !cursor_mode {
+            if let Some((d, m)) = radial(i.walk, WALK_DEADZONE) {
+                if m > 0.3 {
+                    self.facing = quantise8((d.0, -d.1));
+                }
+            }
+        }
         let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty();
         if nav_active {
             self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
         } else {
             self.nav.reset();
         }
-        let cursor_mode = self.forced || self.menu_ctx;
         let left_cursor = cursor_mode && !nav_active;
         let cursor_stick = if left_cursor && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
         let mut cursor_used = i.pen;
@@ -227,13 +270,22 @@ impl PadMapper {
         }
         if cursor_used || left_cursor {
             self.visible = CURSOR_VISIBLE_FRAMES;
+        } else if nav_active {
+            // Focus navigation: the crosshair only shows while the free cursor is actually used.
+            self.visible = 0;
         } else {
             self.visible = self.visible.saturating_sub(1);
         }
 
-        // Start a gesture (the last pressed button wins); centre = cursor if in use, else Link.
-        // In a menu, A clicks (the focused button, else at the cursor) and B clicks the back
-        // button; the attack gestures are disabled.
+        // Pen-up gap: a stroke that starts while the pen is down would be one continuous drag for the
+        // game, so the pen is first released for PEN_GAP frames.
+        let mut up = false;
+        if self.gap > 0 {
+            self.gap -= 1;
+            up = true;
+        }
+        // Start a gesture (the last pressed button wins). In a menu, A clicks (the focused button, else
+        // at the cursor) and B clicks the back button; the attack gestures are disabled.
         let mut click_at: Option<(f32, f32)> = None;
         let started = if p_menu {
             Some(Gesture::Menu)
@@ -259,8 +311,8 @@ impl PadMapper {
             None
         };
         if let Some(g) = started {
-            let c = click_at.unwrap_or(if self.visible > 0 { self.cursor } else { CENTER });
-            self.gesture = Some((g, 0, c));
+            let c = click_at.unwrap_or_else(|| self.gesture_centre(g));
+            self.pending = Some((g, c));
             if click_at.is_some() {
                 // The free cursor continues from the clicked button.
                 self.cursor = c;
@@ -268,44 +320,73 @@ impl PadMapper {
             if g == Gesture::Menu {
                 // Leave the cursor on the Menu button so a menu that opens can be navigated.
                 self.cursor = (self.profile.menu.0 as f32, self.profile.menu.1 as f32);
-                self.visible = CURSOR_VISIBLE_FRAMES;
+                if !nav_active {
+                    self.visible = CURSOR_VISIBLE_FRAMES;
+                }
+            }
+            if self.out_down && !up {
+                self.gap = PEN_GAP - 1;
+                up = true;
+                self.gesture = None;
             }
         }
-        let gesture_pt = self.gesture.map(|(g, k, c)| self.gesture_point(g, k, c));
-        if let Some((g, k, c)) = self.gesture {
+        if !up {
+            if let Some((g, c)) = self.pending.take() {
+                self.gesture = Some((g, 0, c));
+            }
+        }
+        let gesture_pt = if up { None } else { self.gesture.map(|(g, k, c)| self.gesture_point(g, k, c)) };
+        if let (false, Some((g, k, c))) = (up, self.gesture) {
             self.gesture = (k + 1 < g.frames()).then_some((g, k + 1, c));
         }
 
-        let target = if gesture_pt.is_some() {
-            gesture_pt
+        let (mut target, src) = if gesture_pt.is_some() {
+            (gesture_pt, 1)
         } else if i.pen {
-            Some(px(self.cursor.0, self.cursor.1))
+            (Some(px(self.cursor.0, self.cursor.1)), 2)
         } else if cursor_mode {
-            None
+            (None, 0)
         } else {
-            radial(i.walk, WALK_DEADZONE).map(|(d, m)| {
+            let w = radial(i.walk, WALK_DEADZONE).map(|(d, m)| {
                 let r = WALK_MIN_R + (WALK_MAX_R - WALK_MIN_R) * m;
                 px(CENTER.0 + d.0 * r, CENTER.1 - d.1 * r)
-            })
+            });
+            (w, if w.is_some() { 3 } else { 0 })
         };
-        let touch = match target {
-            Some(t) => {
-                if !self.was_down {
-                    self.hold = PEN_MIN_FRAMES;
+        // Stroke -> walk and pen -> walk (a stroke after a walk is handled above) also need the pen up
+        // in between, else the game sees one continuous drag.
+        if !up && src != 0 && self.src != 0 && src != self.src && self.out_down {
+            self.gap = PEN_GAP - 1;
+            up = true;
+        }
+        if up {
+            target = None;
+        }
+        self.src = if up { 0 } else { src };
+        let touch = if up {
+            self.hold = 0;
+            None
+        } else {
+            match target {
+                Some(t) => {
+                    if !self.was_down {
+                        self.hold = PEN_MIN_FRAMES;
+                    }
+                    self.hold = self.hold.saturating_sub(1);
+                    self.latched = Some(t);
+                    Some(t)
                 }
-                self.hold = self.hold.saturating_sub(1);
-                self.latched = Some(t);
-                Some(t)
+                None if self.hold > 0 => {
+                    self.hold -= 1;
+                    self.latched
+                }
+                None => None,
             }
-            None if self.hold > 0 => {
-                self.hold -= 1;
-                self.latched
-            }
-            None => None,
         };
         self.was_down = target.is_some();
-        // While the focus drives the menu the DS D-pad / A / B are not forwarded: the pen click
-        // does the job (a game that also reads the keys would react twice).
+        self.out_down = touch.is_some();
+        // While the focus drives the menu the DS D-pad is not forwarded: the pen click does the job
+        // (a game that also reads the keys would react twice).
         let nav_keys = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B;
         PadOutput {
             keys: if nav_active { i.keys & !nav_keys } else { i.keys },
@@ -315,6 +396,12 @@ impl PadMapper {
             focus: if nav_active { self.nav.focused() } else { None },
         }
     }
+}
+
+/// Nearest of the 8 directions of `v` (unit vector, y down).
+fn quantise8(v: (f32, f32)) -> (f32, f32) {
+    let a = (v.1.atan2(v.0) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
+    (a.cos(), a.sin())
 }
 
 fn dpad_dir(keys: u16) -> Option<Dir> {
@@ -380,16 +467,11 @@ impl Gamepad {
         let mut i = PadInput::default();
         for (_, p) in g.gamepads().filter(|(_, p)| p.is_connected()) {
             let map = [
-                (Button::East, KEY_A),
-                (Button::South, KEY_B),
-                (Button::North, KEY_X),
-                (Button::West, KEY_Y),
                 (Button::DPadUp, KEY_UP),
                 (Button::DPadDown, KEY_DOWN),
                 (Button::DPadLeft, KEY_LEFT),
                 (Button::DPadRight, KEY_RIGHT),
                 (Button::LeftTrigger, KEY_L),
-                (Button::RightTrigger, KEY_R),
                 (Button::Start, KEY_START),
                 (Button::Select, KEY_SELECT),
             ];
@@ -407,7 +489,7 @@ impl Gamepad {
             if len2((cx, cy)) > len2(i.cursor) {
                 i.cursor = (cx, cy);
             }
-            i.pen |= p.is_pressed(Button::RightTrigger2) || p.is_pressed(Button::RightThumb);
+            i.pen |= p.is_pressed(Button::RightTrigger2) || p.is_pressed(Button::RightTrigger);
             i.blow |= p.is_pressed(Button::LeftTrigger2);
             i.slash_v |= p.is_pressed(Button::East);
             i.slash_h |= p.is_pressed(Button::South);
@@ -526,14 +608,97 @@ mod tests {
     }
 
     #[test]
-    fn vertical_slash_is_a_downward_stroke_through_the_centre() {
+    fn vertical_slash_is_a_downward_stroke_in_front_of_link() {
+        // Link faces down by default: the stroke is centred SLASH_FRONT below the screen centre.
         let mut m = PadMapper::default();
         let pts = draw(&mut m, PadInput { slash_v: true, ..Default::default() });
         assert_eq!(pts.len(), SLASH_FRAMES as usize);
         assert!(pts.iter().all(|p| p.0 == 128));
-        assert_eq!(pts[0].1, (96.0 - SLASH_HALF) as u8);
-        assert_eq!(pts.last().unwrap().1, (96.0 + SLASH_HALF) as u8);
+        assert_eq!(pts[0].1, (96.0 + SLASH_FRONT - SLASH_HALF) as u8);
+        assert_eq!(pts.last().unwrap().1, (96.0 + SLASH_FRONT + SLASH_HALF) as u8);
         assert!(pts.windows(2).all(|w| w[0].1 < w[1].1), "strictly downward: {pts:?}");
+    }
+
+    #[test]
+    fn slashes_follow_the_direction_link_last_walked() {
+        let mut m = PadMapper::default();
+        // Walk up-right, let go, slash: the centre of the horizontal stroke is up-right of Link.
+        run(&mut m, PadInput { walk: (0.7, 0.7), ..Default::default() }, 3);
+        run(&mut m, PadInput::default(), 12);
+        let pts = draw(&mut m, PadInput { slash_h: true, ..Default::default() });
+        let (cx, cy) = (128.0 + SLASH_FRONT * 0.7071, 96.0 - SLASH_FRONT * 0.7071);
+        assert!(pts.iter().all(|p| (p.1 as f32 - cy).abs() < 1.0), "{pts:?}");
+        let mid = (pts[0].0 as f32 + pts.last().unwrap().0 as f32) / 2.0;
+        assert!((mid - cx).abs() < 1.5, "{mid} vs {cx}");
+        // A spin stays around Link himself.
+        run(&mut m, PadInput::default(), 12);
+        let spin = draw(&mut m, PadInput { spin: true, ..Default::default() });
+        let (sx, sy) = spin.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32, a.1 + p.1 as f32));
+        let n = spin.len() as f32;
+        assert!((sx / n - 128.0).abs() < 8.0 && (sy / n - 96.0).abs() < 8.0);
+    }
+
+    /// Pen-up frames between the last pen-down frame of the walk and the first of the stroke.
+    fn up_gap(m: &mut PadMapper, walk: PadInput, press: PadInput) -> usize {
+        run(m, walk, 10);
+        assert!(m.frame(&walk).touch.is_some(), "walking = pen down");
+        let mut seq = vec![m.frame(&PadInput { walk: walk.walk, ..press }).touch];
+        for _ in 0..80 {
+            seq.push(m.frame(&PadInput { walk: walk.walk, ..Default::default() }).touch);
+        }
+        let first_up = seq.iter().position(|t| t.is_none()).expect("pen released");
+        first_up + seq[first_up..].iter().take_while(|t| t.is_none()).count() - first_up
+    }
+
+    #[test]
+    fn a_stroke_after_walking_is_preceded_by_a_pen_up_gap_and_stays_complete() {
+        for press in [
+            PadInput { spin: true, ..Default::default() },
+            PadInput { slash_v: true, ..Default::default() },
+            PadInput { slash_h: true, ..Default::default() },
+            PadInput { menu: true, ..Default::default() },
+        ] {
+            let mut m = PadMapper::default();
+            let walk = PadInput { walk: (1.0, 0.0), ..Default::default() };
+            assert!(up_gap(&mut m, walk, press) >= PEN_GAP as usize);
+        }
+        // The stroke itself is still complete (24 spin points) once it starts, and walking resumes
+        // (after another gap) while the stick is held.
+        let mut m = PadMapper::default();
+        let walk = PadInput { walk: (1.0, 0.0), ..Default::default() };
+        run(&mut m, walk, 10);
+        let mut seq = vec![m.frame(&PadInput { spin: true, ..walk }).touch];
+        for _ in 0..60 {
+            seq.push(m.frame(&walk).touch);
+        }
+        let strokes: Vec<usize> = seq.iter().enumerate().filter(|(_, t)| t.is_some()).map(|(i, _)| i).collect();
+        // First run of pen-down frames after the gap is exactly the spin.
+        let start = strokes[0];
+        let run_len = seq[start..].iter().take_while(|t| t.is_some()).count();
+        assert_eq!(run_len, SPIN_FRAMES as usize, "{seq:?}");
+        // Then a pen-up gap, then walking again.
+        let after = &seq[start + run_len..];
+        assert!(after.iter().take(PEN_GAP as usize).all(|t| t.is_none()));
+        assert_eq!(after.last().unwrap(), &Some((208, 96)));
+    }
+
+    #[test]
+    fn a_stroke_from_rest_starts_without_delay() {
+        let mut m = PadMapper::default();
+        assert!(m.frame(&PadInput { spin: true, ..Default::default() }).touch.is_some());
+    }
+
+    #[test]
+    fn focus_mode_shows_no_crosshair_until_the_free_cursor_is_used() {
+        let mut m = nav_mapper();
+        // Y taps the Menu button; the crosshair must stay hidden while the outline is shown.
+        let o = nav(&mut m, PadInput { menu: true, ..Default::default() });
+        assert!(o.focus.is_some() && o.cursor.is_none());
+        let o = nav(&mut m, PadInput::default());
+        assert!(o.focus.is_some() && o.cursor.is_none());
+        // Moving the free cursor with the right stick shows it again.
+        let o = nav(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() });
+        assert!(o.cursor.is_some());
     }
 
     #[test]

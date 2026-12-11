@@ -20,8 +20,28 @@ Harness: `NDS_INTERACTIVE=1 <game-bin> --headless 1` (set `NDS_SAVE=/tmp/x.sav`)
 - Keyboard keys: hit test at 0x020b8918 (key records via 0x02018240 / layout id s16 [this+0xc], index range u16 +0x12..+0x14);
   table lookup chain (0x02019558 -> 0x0201c174 ...) not decoded: ST keyboard keys are NOT in the hotspot list.
 
+## Visibility
+Enabled widgets are not always drawn (empty slot of the PH menu bar, the unused rows of a choice list, a hidden
+third button on PH mode select), and nothing in the 16-byte widget header tells (state/flags/enable are identical).
+So the providers filter on the touch-screen framebuffer (`hotspot::looks_empty`: interior matches the 3-pixel ring
+around it; `hotspot::mostly_white` for PH choice rows, which are white bubbles over the 3D scene).
+
+## PH dialogue choices
+Choice rows are widgets of vtable 0x020e8958 (shape 30, record idx 0..3, one per row, idx 0 = bottom row, offset (0,22)).
+All 4 rows are enabled even for a 2-answer prompt; only rows with a bubble are reported. B = the bottom row (No).
+Reach a controllable PH state fast: file 1 -> Start -> Adventure, then right after the Adventure tap
+`poke 0x20eaaa4 0xb` (area word of the save mirror) lands on the Mercay beach (Menu button (10,184); Menu -> Save (44,177) -> Yes/No).
+
+## PH menu bar
+Back arrow (0,162)-(18,191), Save, Collection, (empty slot), Map: class 0x020e893c widgets, shape 4/12, ids 4..11.
+
 ## Back
-`mark_back_corner`: hotspot touching the bottom-left corner (x0<=8, y1>=184).
+Choice prompt: the bottom choice. Otherwise `mark_back_corner`: hotspot touching the bottom-left corner (x0<=8, y1>=184).
+
+## Pad (gamepad.rs)
+Face buttons are not forwarded as DS keys; RT or RB = pen; slashes are centred 30 px in front of Link in the last
+walked direction (stick based, 8 directions; the real facing angle was not located in RAM); any stroke starting while
+the pen is down is preceded by 4 pen-up frames. In focus mode the crosshair is hidden unless the free cursor is used.
 
 ## Verified (overlays checked against PNGs)
 PH: file select (3), file options Copy/Erase/Start/back (5), mode select (5), name entry (tabs, 49 keys, Cancel, OK).
