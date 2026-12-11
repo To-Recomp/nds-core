@@ -3,7 +3,7 @@ use nds_frontend::gamepad::Gamepad;
 use std::time::{Duration, Instant};
 
 fn main() {
-    let mut pad = Gamepad::new();
+    let mut pad = Gamepad::new(Default::default());
     let t0 = Instant::now();
     let mut last = None;
     while t0.elapsed() < Duration::from_secs(20) {

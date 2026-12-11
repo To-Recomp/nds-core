@@ -1,15 +1,18 @@
-//! Gamepad support: DS buttons, a stylus emulated with the sticks, and a "blow" button for the mic.
+//! Gamepad support: DS buttons, a stylus emulated with sticks and gestures, a mic "blow" button.
 //!
-//! Layout (Xbox-style pad, DS buttons by physical position like on the handheld):
-//! - right face button = A, bottom = B, top = X, left = Y; D-pad = D-pad; LB/RB = L/R;
-//!   Start/Select (Back) = Start/Select.
-//! - left stick = "walk": a virtual pen near the screen centre, in the stick's direction (Link
-//!   walks towards the pen; further from the centre = faster).
+//! Layout (Xbox-style pad; face buttons are mapped by physical position like the DS ones):
+//! - left stick = "walk": a virtual pen near the screen centre in the stick's direction (Link
+//!   walks towards the pen; further from the centre = faster). In *cursor mode* the left stick
+//!   moves the cursor instead (menus, map, items).
 //! - right stick = free cursor on the touch screen; RT (or R3) = pen down at the cursor.
-//! - LT = blow into the microphone; L3 = spin attack (draws a circle around the cursor, or around
-//!   the screen centre when the cursor is idle).
+//! - face buttons also press the matching DS key, and additionally draw a stylus gesture:
+//!   right (A) = vertical slash, bottom (B) = horizontal slash, top (X) = spin attack (circle),
+//!   left (Y) = tap the game's Menu button and toggle cursor mode.
+//! - L3 = toggle cursor mode; LT = blow into the microphone.
 //!
-//! [`PadMapper`] is pure (no pad library), so it is unit-tested; [`Gamepad`] feeds it from `gilrs`.
+//! Slashes and the spin are drawn around the cursor when it was used recently, else around the
+//! screen centre (where the games keep Link). [`PadMapper`] is pure (no pad library), so it is
+//! unit-tested; [`Gamepad`] feeds it from `gilrs`.
 use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_L, KEY_LEFT, KEY_R, KEY_RIGHT, KEY_SELECT};
 use crate::input::{KEY_START, KEY_UP, KEY_X, KEY_Y};
 
@@ -28,11 +31,27 @@ const CURSOR_EXPONENT: f32 = 1.5;
 const SPIN_RADIUS: f32 = 36.0;
 const SPIN_FRAMES: u32 = 24;
 const SPIN_TURNS: f32 = 1.15;
+/// Slash gesture: a straight stroke of `2 * SLASH_HALF` pixels drawn in `SLASH_FRAMES` frames.
+const SLASH_HALF: f32 = 40.0;
+const SLASH_FRAMES: u32 = 8;
 /// Games sample the touch screen every few frames and ignore shorter pen-downs.
 const PEN_MIN_FRAMES: u32 = 8;
 /// The cursor overlay stays visible this many frames after the last use.
 const CURSOR_VISIBLE_FRAMES: u32 = 180;
 const CENTER: (f32, f32) = (128.0, 96.0);
+
+/// Per-game positions on the touch screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadProfile {
+    /// The game's Menu button (tapped by the left face button).
+    pub menu: (u8, u8),
+}
+
+impl Default for PadProfile {
+    fn default() -> Self {
+        PadProfile { menu: (10, 184) }
+    }
+}
 
 /// Raw pad state for one frame. Sticks are -1..1 with y pointing up.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -43,8 +62,13 @@ pub struct PadInput {
     pub cursor: (f32, f32),
     pub pen: bool,
     pub blow: bool,
-    /// Draw the spin-attack circle (edge-triggered).
+    /// Gesture buttons (edge-triggered): vertical slash, horizontal slash, spin, menu.
+    pub slash_v: bool,
+    pub slash_h: bool,
     pub spin: bool,
+    pub menu: bool,
+    /// Toggle cursor mode for the left stick (edge-triggered).
+    pub toggle: bool,
 }
 
 /// What to feed the machine this frame.
@@ -57,31 +81,42 @@ pub struct PadOutput {
     pub cursor: Option<(u8, u8)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    SlashV,
+    SlashH,
+    Spin,
+    Menu,
+}
+
+impl Gesture {
+    fn frames(self) -> u32 {
+        match self {
+            Gesture::Spin => SPIN_FRAMES,
+            Gesture::SlashV | Gesture::SlashH | Gesture::Menu => SLASH_FRAMES,
+        }
+    }
+}
+
 pub struct PadMapper {
+    profile: PadProfile,
     cursor: (f32, f32),
     /// Frames the pen must still stay down (minimum tap duration).
     hold: u32,
     latched: Option<(u8, u8)>,
     was_down: bool,
     visible: u32,
-    /// Spin gesture progress (frame index) while it is being drawn.
-    spin: Option<u32>,
-    spin_center: (f32, f32),
-    spin_was_down: bool,
+    /// Gesture being drawn: (kind, frame index, centre).
+    gesture: Option<(Gesture, u32, (f32, f32))>,
+    /// Previous state of the edge-triggered buttons: slash_v, slash_h, spin, menu, toggle.
+    prev: [bool; 5],
+    /// Left stick moves the cursor instead of walking.
+    left_cursor: bool,
 }
 
 impl Default for PadMapper {
     fn default() -> Self {
-        PadMapper {
-            cursor: CENTER,
-            hold: 0,
-            latched: None,
-            was_down: false,
-            visible: 0,
-            spin: None,
-            spin_center: CENTER,
-            spin_was_down: false,
-        }
+        PadMapper::new(PadProfile::default())
     }
 }
 
@@ -98,40 +133,100 @@ fn px(x: f32, y: f32) -> (u8, u8) {
     (x.round().clamp(0.0, 255.0) as u8, y.round().clamp(0.0, 191.0) as u8)
 }
 
+fn len2(v: (f32, f32)) -> f32 {
+    v.0 * v.0 + v.1 * v.1
+}
+
 impl PadMapper {
+    pub fn new(profile: PadProfile) -> Self {
+        PadMapper {
+            profile,
+            cursor: CENTER,
+            hold: 0,
+            latched: None,
+            was_down: false,
+            visible: 0,
+            gesture: None,
+            prev: [false; 5],
+            left_cursor: false,
+        }
+    }
+
+    /// Point of gesture `g` at frame `k` around `c`.
+    fn gesture_point(&self, g: Gesture, k: u32, c: (f32, f32)) -> (u8, u8) {
+        let t = k as f32 / (g.frames() - 1) as f32 * 2.0 - 1.0; // -1 .. 1 along a stroke
+        match g {
+            Gesture::SlashV => px(c.0, c.1 + SLASH_HALF * t),
+            Gesture::SlashH => px(c.0 + SLASH_HALF * t, c.1),
+            Gesture::Menu => self.profile.menu,
+            Gesture::Spin => {
+                let a = std::f32::consts::TAU * SPIN_TURNS * k as f32 / SPIN_FRAMES as f32;
+                px(c.0 + SPIN_RADIUS * a.sin(), c.1 - SPIN_RADIUS * a.cos())
+            }
+        }
+    }
+
     pub fn frame(&mut self, i: &PadInput) -> PadOutput {
+        let now = [i.slash_v, i.slash_h, i.spin, i.menu, i.toggle];
+        let pressed = |n: usize| now[n] && !self.prev[n];
+        let (p_v, p_h, p_spin, p_menu, p_toggle) =
+            (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4));
+        self.prev = now;
+
+        // Which stick drives the cursor: the right one, or the stronger of the two in cursor mode.
+        let cursor_stick = if self.left_cursor && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
         let mut cursor_used = i.pen;
-        if let Some((d, m)) = radial(i.cursor, CURSOR_DEADZONE) {
+        if let Some((d, m)) = radial(cursor_stick, CURSOR_DEADZONE) {
             let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
             self.cursor.0 = (self.cursor.0 + d.0 * s).clamp(0.0, 255.0);
             self.cursor.1 = (self.cursor.1 - d.1 * s).clamp(0.0, 191.0);
             cursor_used = true;
         }
-        if cursor_used {
+        if cursor_used || self.left_cursor {
             self.visible = CURSOR_VISIBLE_FRAMES;
         } else {
             self.visible = self.visible.saturating_sub(1);
         }
 
-        // Spin-attack gesture: a quick circle drawn around the cursor (or the screen centre when
-        // the cursor is not in use), started by pressing the spin button.
-        if i.spin && !self.spin_was_down {
-            self.spin = Some(0);
-            self.spin_center = if self.visible > 0 { self.cursor } else { CENTER };
+        if p_toggle {
+            self.left_cursor = !self.left_cursor;
         }
-        self.spin_was_down = i.spin;
-        let spin_pt = self.spin.map(|k| {
-            let a = std::f32::consts::TAU * SPIN_TURNS * k as f32 / SPIN_FRAMES as f32;
-            px(self.spin_center.0 + SPIN_RADIUS * a.sin(), self.spin_center.1 - SPIN_RADIUS * a.cos())
-        });
-        if let Some(k) = self.spin {
-            self.spin = (k + 1 < SPIN_FRAMES).then_some(k + 1);
+        // Start a gesture (the last pressed button wins); centre = cursor if in use, else Link.
+        let started = if p_menu {
+            Some(Gesture::Menu)
+        } else if p_spin {
+            Some(Gesture::Spin)
+        } else if p_h {
+            Some(Gesture::SlashH)
+        } else if p_v {
+            Some(Gesture::SlashV)
+        } else {
+            None
+        };
+        if let Some(g) = started {
+            let c = if self.visible > 0 { self.cursor } else { CENTER };
+            self.gesture = Some((g, 0, c));
+            if g == Gesture::Menu {
+                // The menu is navigated with the cursor stick(s): toggle the mode and start the
+                // cursor on the menu button.
+                self.left_cursor = !self.left_cursor;
+                if self.left_cursor {
+                    self.cursor = (self.profile.menu.0 as f32, self.profile.menu.1 as f32);
+                    self.visible = CURSOR_VISIBLE_FRAMES;
+                }
+            }
+        }
+        let gesture_pt = self.gesture.map(|(g, k, c)| self.gesture_point(g, k, c));
+        if let Some((g, k, c)) = self.gesture {
+            self.gesture = (k + 1 < g.frames()).then_some((g, k + 1, c));
         }
 
-        let target = if spin_pt.is_some() {
-            spin_pt
+        let target = if gesture_pt.is_some() {
+            gesture_pt
         } else if i.pen {
             Some(px(self.cursor.0, self.cursor.1))
+        } else if self.left_cursor {
+            None
         } else {
             radial(i.walk, WALK_DEADZONE).map(|(d, m)| {
                 let r = WALK_MIN_R + (WALK_MAX_R - WALK_MIN_R) * m;
@@ -170,7 +265,7 @@ pub struct Gamepad {
 }
 
 impl Gamepad {
-    pub fn new() -> Gamepad {
+    pub fn new(profile: PadProfile) -> Gamepad {
         let gilrs = match gilrs::Gilrs::new() {
             Ok(g) => {
                 for (_, p) in g.gamepads() {
@@ -183,7 +278,7 @@ impl Gamepad {
                 None
             }
         };
-        Gamepad { gilrs, mapper: PadMapper::default() }
+        Gamepad { gilrs, mapper: PadMapper::new(profile) }
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
@@ -222,24 +317,22 @@ impl Gamepad {
             }
             let ax = |a| p.value(a);
             let (wx, wy) = (ax(Axis::LeftStickX), ax(Axis::LeftStickY));
-            if wx * wx + wy * wy > i.walk.0 * i.walk.0 + i.walk.1 * i.walk.1 {
+            if len2((wx, wy)) > len2(i.walk) {
                 i.walk = (wx, wy);
             }
             let (cx, cy) = (ax(Axis::RightStickX), ax(Axis::RightStickY));
-            if cx * cx + cy * cy > i.cursor.0 * i.cursor.0 + i.cursor.1 * i.cursor.1 {
+            if len2((cx, cy)) > len2(i.cursor) {
                 i.cursor = (cx, cy);
             }
             i.pen |= p.is_pressed(Button::RightTrigger2) || p.is_pressed(Button::RightThumb);
             i.blow |= p.is_pressed(Button::LeftTrigger2);
-            i.spin |= p.is_pressed(Button::LeftThumb);
+            i.slash_v |= p.is_pressed(Button::East);
+            i.slash_h |= p.is_pressed(Button::South);
+            i.spin |= p.is_pressed(Button::North);
+            i.menu |= p.is_pressed(Button::West);
+            i.toggle |= p.is_pressed(Button::LeftThumb);
         }
         self.mapper.frame(&i)
-    }
-}
-
-impl Default for Gamepad {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -253,6 +346,22 @@ mod tests {
             o = m.frame(&i);
         }
         o
+    }
+
+    /// Press a gesture button for one frame, then release it, collecting the pen path.
+    fn draw(m: &mut PadMapper, press: PadInput) -> Vec<(u8, u8)> {
+        let mut pts = vec![m.frame(&press).touch.expect("pen down on the press frame")];
+        for _ in 1..40 {
+            match m.frame(&PadInput::default()).touch {
+                Some(p) => pts.push(p),
+                None => break,
+            }
+        }
+        pts
+    }
+
+    fn dist(a: (u8, u8), c: (f32, f32)) -> f32 {
+        ((a.0 as f32 - c.0).powi(2) + (a.1 as f32 - c.1).powi(2)).sqrt()
     }
 
     #[test]
@@ -288,40 +397,6 @@ mod tests {
         let near = run(&mut m, PadInput { walk: (0.4, 0.0), ..Default::default() }, 1).touch.unwrap();
         let far = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1).touch.unwrap();
         assert!(near.0 > 128 + 20 && near.0 < far.0, "{near:?} {far:?}");
-    }
-
-    #[test]
-    fn spin_draws_a_closed_circle_around_the_cursor() {
-        let mut m = PadMapper::default();
-        run(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 5);
-        let c = m.cursor;
-        let mut pts = Vec::new();
-        for _ in 0..SPIN_FRAMES {
-            let o = m.frame(&PadInput { spin: true, ..Default::default() });
-            pts.push(o.touch.expect("the pen stays down during the whole gesture"));
-        }
-        for &(x, y) in &pts {
-            let d = ((x as f32 - c.0).powi(2) + (y as f32 - c.1).powi(2)).sqrt();
-            assert!((d - SPIN_RADIUS).abs() < 1.5, "({x},{y}) is {d} from the centre");
-        }
-        // It covers all four sides and comes back past its start point.
-        assert!(pts.iter().any(|p| p.0 as f32 > c.0 + 30.0));
-        assert!(pts.iter().any(|p| (p.0 as f32) < c.0 - 30.0));
-        assert!(pts.iter().any(|p| p.1 as f32 > c.1 + 30.0));
-        assert!(pts.iter().any(|p| (p.1 as f32) < c.1 - 30.0));
-        let (first, last) = (pts[0], *pts.last().unwrap());
-        let gap = ((first.0 as f32 - last.0 as f32).powi(2) + (first.1 as f32 - last.1 as f32).powi(2)).sqrt();
-        assert!(gap < 25.0, "loop not closed: {gap}");
-        // Holding the button does not draw a second circle.
-        assert_eq!(m.frame(&PadInput { spin: true, ..Default::default() }).touch, None);
-    }
-
-    #[test]
-    fn spin_uses_the_screen_centre_when_the_cursor_is_idle() {
-        let mut m = PadMapper::default();
-        let o = m.frame(&PadInput { spin: true, ..Default::default() });
-        // First point is straight above the centre.
-        assert_eq!(o.touch, Some((128, (96.0 - SPIN_RADIUS) as u8)));
     }
 
     #[test]
@@ -364,5 +439,96 @@ mod tests {
         assert!(run(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 1).cursor.is_some());
         let o = run(&mut m, PadInput::default(), CURSOR_VISIBLE_FRAMES as usize + 1);
         assert_eq!(o.cursor, None);
+    }
+
+    #[test]
+    fn vertical_slash_is_a_downward_stroke_through_the_centre() {
+        let mut m = PadMapper::default();
+        let pts = draw(&mut m, PadInput { slash_v: true, ..Default::default() });
+        assert_eq!(pts.len(), SLASH_FRAMES as usize);
+        assert!(pts.iter().all(|p| p.0 == 128));
+        assert_eq!(pts[0].1, (96.0 - SLASH_HALF) as u8);
+        assert_eq!(pts.last().unwrap().1, (96.0 + SLASH_HALF) as u8);
+        assert!(pts.windows(2).all(|w| w[0].1 < w[1].1), "strictly downward: {pts:?}");
+    }
+
+    #[test]
+    fn horizontal_slash_is_a_left_to_right_stroke_around_the_cursor() {
+        let mut m = PadMapper::default();
+        run(&mut m, PadInput { cursor: (0.0, -1.0), ..Default::default() }, 3);
+        let c = m.cursor;
+        let pts = draw(&mut m, PadInput { slash_h: true, ..Default::default() });
+        assert_eq!(pts.len(), SLASH_FRAMES as usize);
+        assert!(pts.iter().all(|p| p.1 as f32 == c.1.round()));
+        assert!(pts.windows(2).all(|w| w[0].0 < w[1].0), "strictly rightward: {pts:?}");
+        assert!((pts[0].0 as f32 - (c.0 - SLASH_HALF)).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_held_gesture_button_draws_only_one_gesture() {
+        let mut m = PadMapper::default();
+        let held = PadInput { slash_h: true, ..Default::default() };
+        let n = (0..40).filter(|_| m.frame(&held).touch.is_some()).count();
+        assert_eq!(n, SLASH_FRAMES as usize);
+    }
+
+    #[test]
+    fn spin_draws_a_closed_circle_around_the_cursor() {
+        let mut m = PadMapper::default();
+        run(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 5);
+        let c = m.cursor;
+        let pts = draw(&mut m, PadInput { spin: true, ..Default::default() });
+        assert_eq!(pts.len(), SPIN_FRAMES as usize);
+        for &p in &pts {
+            assert!((dist(p, c) - SPIN_RADIUS).abs() < 1.5, "{p:?} is {} from the centre", dist(p, c));
+        }
+        // It covers all four sides and comes back past its start point.
+        assert!(pts.iter().any(|p| p.0 as f32 > c.0 + 30.0));
+        assert!(pts.iter().any(|p| (p.0 as f32) < c.0 - 30.0));
+        assert!(pts.iter().any(|p| p.1 as f32 > c.1 + 30.0));
+        assert!(pts.iter().any(|p| (p.1 as f32) < c.1 - 30.0));
+        let (first, last) = (pts[0], *pts.last().unwrap());
+        assert!(dist(first, (last.0 as f32, last.1 as f32)) < 25.0, "loop not closed");
+    }
+
+    #[test]
+    fn spin_uses_the_screen_centre_when_the_cursor_is_idle() {
+        let mut m = PadMapper::default();
+        let o = m.frame(&PadInput { spin: true, ..Default::default() });
+        // First point is straight above the centre.
+        assert_eq!(o.touch, Some((128, (96.0 - SPIN_RADIUS) as u8)));
+    }
+
+    #[test]
+    fn menu_button_taps_the_menu_and_switches_the_left_stick_to_the_cursor() {
+        let profile = PadProfile { menu: (225, 182) };
+        let mut m = PadMapper::new(profile);
+        let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
+        assert!(pts.len() >= SLASH_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)), "{pts:?}");
+        // The left stick no longer walks: it moves the cursor, which starts on the menu button.
+        let o = run(&mut m, PadInput { walk: (-1.0, 0.0), ..Default::default() }, 4);
+        assert_eq!(o.touch, None);
+        let c = o.cursor.expect("cursor visible in cursor mode");
+        assert!(c.0 < 225 && c.1 == 182, "{c:?}");
+        // The pen is put down with RT at the cursor.
+        let o = run(&mut m, PadInput { pen: true, ..Default::default() }, 1);
+        assert_eq!(o.touch, o.cursor);
+        // Menu again: back to walking.
+        draw(&mut m, PadInput { menu: true, ..Default::default() });
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
+        assert_eq!(o.touch, Some((208, 96)));
+    }
+
+    #[test]
+    fn toggle_switches_between_walking_and_cursor_mode() {
+        let mut m = PadMapper::default();
+        m.frame(&PadInput { toggle: true, ..Default::default() });
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 3);
+        assert_eq!(o.touch, None);
+        assert!(o.cursor.unwrap().0 > 128);
+        m.frame(&PadInput::default());
+        m.frame(&PadInput { toggle: true, ..Default::default() });
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
+        assert_eq!(o.touch, Some((208, 96)));
     }
 }

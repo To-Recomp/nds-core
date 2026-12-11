@@ -11,6 +11,7 @@ pub mod save;
 pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
+pub use gamepad::PadProfile;
 pub use windowed::{run_windowed, WindowOpts};
 
 /// Framebuffer geometry: 256x384, top screen first.

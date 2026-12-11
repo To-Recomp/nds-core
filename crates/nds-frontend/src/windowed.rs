@@ -1,7 +1,7 @@
 //! winit + softbuffer window with cpal audio and frame pacing.
 use crate::audio::AudioOut;
 use crate::input::{map_key, window_to_touch, Layout};
-use crate::gamepad::{Gamepad, PadOutput};
+use crate::gamepad::{Gamepad, PadOutput, PadProfile};
 use crate::save::SaveWriter;
 use crate::{FB_H, FB_W, FPS};
 use std::num::NonZeroU32;
@@ -27,6 +27,8 @@ pub struct WindowOpts {
     pub no_audio: bool,
     pub stats: bool,
     pub fullscreen: bool,
+    /// Touch-screen positions the gamepad gestures use (e.g. the game's Menu button).
+    pub pad: PadProfile,
 }
 
 impl Default for WindowOpts {
@@ -38,6 +40,7 @@ impl Default for WindowOpts {
             no_audio: false,
             stats: false,
             fullscreen: false,
+            pad: PadProfile::default(),
         }
     }
 }
@@ -315,6 +318,7 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
     el.set_control_flow(ControlFlow::Poll);
     let now = Instant::now();
     let save_writer = opts.save_path.clone().map(SaveWriter::new);
+    let pad = Gamepad::new(opts.pad);
     let mut app = App {
         nds,
         opts,
@@ -323,7 +327,7 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         ctx: None,
         audio,
         keys: 0,
-        pad: Gamepad::new(),
+        pad,
         pad_cursor: None,
         focused: true,
         mouse: PhysicalPosition::new(0.0, 0.0),
