@@ -15,6 +15,8 @@
 //! unit-tested; [`Gamepad`] feeds it from `gilrs`.
 use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_L, KEY_LEFT, KEY_R, KEY_RIGHT, KEY_SELECT};
 use crate::input::{KEY_START, KEY_UP, KEY_X, KEY_Y};
+use crate::focus::{stick_dir, Dir, FocusNav};
+use crate::hotspot::Hotspot;
 
 /// Stick dead zone (radial) for the walk stick and the cursor stick.
 const WALK_DEADZONE: f32 = 0.30;
@@ -83,6 +85,8 @@ pub struct PadOutput {
     pub blow: bool,
     /// Cursor position to draw on the touch screen, if it was used recently.
     pub cursor: Option<(u8, u8)>,
+    /// Menu focus (the hotspot A will click) to outline on the touch screen, when navigating by focus.
+    pub focus: Option<Hotspot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,6 +124,9 @@ pub struct PadMapper {
     /// The touch screen shows a menu (debounced `menu_screen`): left stick = cursor, A = click.
     menu_ctx: bool,
     ctx_frames: u32,
+    /// Clickable rectangles of the touch screen (from the game); non-empty = focus navigation.
+    hotspots: Vec<Hotspot>,
+    nav: FocusNav,
 }
 
 impl Default for PadMapper {
@@ -159,6 +166,8 @@ impl PadMapper {
             forced: false,
             menu_ctx: false,
             ctx_frames: 0,
+            hotspots: Vec::new(),
+            nav: FocusNav::new(),
         }
     }
 
@@ -197,9 +206,18 @@ impl PadMapper {
         if p_toggle {
             self.forced = !self.forced;
         }
-        // In cursor mode the left stick moves the cursor too (the stronger stick wins).
+        // Menu navigation: with hotspots the left stick / D-pad move a focus from button to button
+        // (A clicks it, B clicks the back button); without hotspots, or after L3, the left stick
+        // moves the free cursor instead. The right stick + RT cursor always works.
+        let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty();
+        if nav_active {
+            self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
+        } else {
+            self.nav.reset();
+        }
         let cursor_mode = self.forced || self.menu_ctx;
-        let cursor_stick = if cursor_mode && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
+        let left_cursor = cursor_mode && !nav_active;
+        let cursor_stick = if left_cursor && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
         let mut cursor_used = i.pen;
         if let Some((d, m)) = radial(cursor_stick, CURSOR_DEADZONE) {
             let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
@@ -207,16 +225,28 @@ impl PadMapper {
             self.cursor.1 = (self.cursor.1 - d.1 * s).clamp(0.0, 191.0);
             cursor_used = true;
         }
-        if cursor_used || cursor_mode {
+        if cursor_used || left_cursor {
             self.visible = CURSOR_VISIBLE_FRAMES;
         } else {
             self.visible = self.visible.saturating_sub(1);
         }
 
         // Start a gesture (the last pressed button wins); centre = cursor if in use, else Link.
-        // In a menu, A clicks at the cursor and the attack gestures are disabled.
+        // In a menu, A clicks (the focused button, else at the cursor) and B clicks the back
+        // button; the attack gestures are disabled.
+        let mut click_at: Option<(f32, f32)> = None;
         let started = if p_menu {
             Some(Gesture::Menu)
+        } else if nav_active {
+            let target = if p_v {
+                self.nav.focused()
+            } else if p_h {
+                self.hotspots.iter().find(|h| h.back).copied()
+            } else {
+                None
+            };
+            click_at = target.map(|h| (h.center().0 as f32, h.center().1 as f32));
+            click_at.map(|_| Gesture::Click)
         } else if self.menu_ctx {
             p_v.then_some(Gesture::Click)
         } else if p_spin {
@@ -229,8 +259,12 @@ impl PadMapper {
             None
         };
         if let Some(g) = started {
-            let c = if self.visible > 0 { self.cursor } else { CENTER };
+            let c = click_at.unwrap_or(if self.visible > 0 { self.cursor } else { CENTER });
             self.gesture = Some((g, 0, c));
+            if click_at.is_some() {
+                // The free cursor continues from the clicked button.
+                self.cursor = c;
+            }
             if g == Gesture::Menu {
                 // Leave the cursor on the Menu button so a menu that opens can be navigated.
                 self.cursor = (self.profile.menu.0 as f32, self.profile.menu.1 as f32);
@@ -270,12 +304,40 @@ impl PadMapper {
             None => None,
         };
         self.was_down = target.is_some();
+        // While the focus drives the menu the DS D-pad / A / B are not forwarded: the pen click
+        // does the job (a game that also reads the keys would react twice).
+        let nav_keys = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B;
         PadOutput {
-            keys: i.keys,
+            keys: if nav_active { i.keys & !nav_keys } else { i.keys },
             touch,
             blow: i.blow,
             cursor: (self.visible > 0).then(|| px(self.cursor.0, self.cursor.1)),
+            focus: if nav_active { self.nav.focused() } else { None },
         }
+    }
+}
+
+fn dpad_dir(keys: u16) -> Option<Dir> {
+    [(KEY_UP, Dir::Up), (KEY_DOWN, Dir::Down), (KEY_LEFT, Dir::Left), (KEY_RIGHT, Dir::Right)]
+        .into_iter()
+        .find(|&(k, _)| keys & k != 0)
+        .map(|(_, d)| d)
+}
+
+impl PadMapper {
+    /// Clickable rectangles of the touch screen right now (empty = none known: free cursor only).
+    pub fn set_hotspots(&mut self, spots: &[Hotspot]) {
+        if self.hotspots != spots {
+            self.hotspots.clear();
+            self.hotspots.extend_from_slice(spots);
+        }
+    }
+}
+
+impl Gamepad {
+    /// See [`PadMapper::set_hotspots`].
+    pub fn set_hotspots(&mut self, spots: &[Hotspot]) {
+        self.mapper.set_hotspots(spots);
     }
 }
 
@@ -574,5 +636,90 @@ mod tests {
         m.frame(&PadInput { toggle: true, ..Default::default() });
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
         assert_eq!(o.touch, Some((208, 96)));
+    }
+
+    /// File-select like screen: two big buttons, a small one, and the back corner.
+    fn menu_spots() -> Vec<Hotspot> {
+        let mut back = Hotspot::new(0, 162, 29, 191);
+        back.back = true;
+        vec![Hotspot::new(17, 42, 241, 94), Hotspot::new(17, 100, 241, 152), Hotspot::new(50, 156, 208, 186), back]
+    }
+
+    /// A mapper in a menu context with `menu_spots`, debounce already elapsed.
+    fn nav_mapper() -> PadMapper {
+        let mut m = PadMapper::default();
+        m.set_hotspots(&menu_spots());
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        m
+    }
+
+    fn nav(m: &mut PadMapper, i: PadInput) -> PadOutput {
+        m.frame(&PadInput { menu_screen: true, ..i })
+    }
+
+    /// Press `i` for one frame then release, returning the pen path of the following frames.
+    fn click_path(m: &mut PadMapper, i: PadInput) -> Vec<(u8, u8)> {
+        let mut pts: Vec<_> = nav(m, i).touch.into_iter().collect();
+        for _ in 0..30 {
+            pts.extend(nav(m, PadInput::default()).touch);
+        }
+        pts
+    }
+
+    #[test]
+    fn stick_and_dpad_move_the_focus_between_buttons_and_a_clicks_the_focus() {
+        let mut m = nav_mapper();
+        let o = nav(&mut m, PadInput::default());
+        assert_eq!(o.focus, Some(Hotspot::new(17, 42, 241, 94)), "first button focused on entry");
+        // Left stick down, then released, then D-pad down: two jumps.
+        let o = nav(&mut m, PadInput { walk: (0.0, -1.0), ..Default::default() });
+        assert_eq!(o.focus, Some(Hotspot::new(17, 100, 241, 152)));
+        nav(&mut m, PadInput::default());
+        let o = nav(&mut m, PadInput { keys: KEY_DOWN, ..Default::default() });
+        assert_eq!(o.focus, Some(Hotspot::new(50, 156, 208, 186)));
+        assert_eq!(o.keys & KEY_DOWN, 0, "D-pad is consumed by the focus");
+        // The left stick no longer moves a free cursor.
+        assert_eq!(o.touch, None);
+        // A presses the centre of the focused button for at least the minimum tap time.
+        let pts = click_path(&mut m, PadInput { slash_v: true, keys: KEY_A, ..Default::default() });
+        assert_eq!(pts.len(), SLASH_FRAMES as usize);
+        assert!(pts.iter().all(|&p| p == (129, 171)), "{pts:?}");
+    }
+
+    #[test]
+    fn b_clicks_the_back_hotspot_and_does_nothing_without_one() {
+        let mut m = nav_mapper();
+        let pts = click_path(&mut m, PadInput { slash_h: true, ..Default::default() });
+        assert_eq!(pts.len(), SLASH_FRAMES as usize);
+        assert!(pts.iter().all(|&p| p == (14, 176)), "{pts:?}");
+        let mut no_back = menu_spots();
+        no_back.pop();
+        m.set_hotspots(&no_back);
+        assert!(click_path(&mut m, PadInput { slash_h: true, ..Default::default() }).is_empty());
+    }
+
+    #[test]
+    fn l3_and_missing_hotspots_fall_back_to_the_free_cursor() {
+        // L3 forces cursor mode: the left stick moves the cursor, no focus outline.
+        let mut m = nav_mapper();
+        m.frame(&PadInput { toggle: true, menu_screen: true, ..Default::default() });
+        nav(&mut m, PadInput::default());
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), menu_screen: true, ..Default::default() }, 3);
+        assert_eq!(o.focus, None);
+        assert!(o.cursor.unwrap().0 > 128);
+        // Without hotspots (no provider / unknown screen) the old behaviour stays.
+        let mut m = PadMapper::default();
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), menu_screen: true, ..Default::default() }, 3);
+        assert_eq!(o.focus, None);
+        assert!(o.cursor.unwrap().0 > 128);
+    }
+
+    #[test]
+    fn walking_in_the_3d_world_ignores_hotspots() {
+        let mut m = PadMapper::default();
+        m.set_hotspots(&menu_spots());
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        assert_eq!((o.touch, o.focus), (Some((208, 96)), None));
     }
 }

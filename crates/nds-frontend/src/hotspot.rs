@@ -1,0 +1,110 @@
+//! Touch hotspots: the clickable rectangles of the current touch screen, supplied by the game
+//! (the RAM layout of its UI lives in the game repository, not here), used for focus navigation
+//! with the pad ([`crate::focus`]) and drawn as a debug overlay.
+
+/// One clickable rectangle in bottom-screen pixels (inclusive corners, 0..=255 x 0..=191).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotspot {
+    pub x0: u8,
+    pub y0: u8,
+    pub x1: u8,
+    pub y1: u8,
+    /// The "back" / "cancel" button of the screen (what B presses).
+    pub back: bool,
+}
+
+impl Hotspot {
+    pub fn new(x0: u8, y0: u8, x1: u8, y1: u8) -> Hotspot {
+        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false }
+    }
+
+    /// Centre in pixels (the point a pad click presses).
+    pub fn center(&self) -> (u8, u8) {
+        (((self.x0 as u16 + self.x1 as u16) / 2) as u8, ((self.y0 as u16 + self.y1 as u16) / 2) as u8)
+    }
+
+    pub fn contains(&self, x: u8, y: u8) -> bool {
+        (self.x0..=self.x1).contains(&x) && (self.y0..=self.y1).contains(&y)
+    }
+
+    pub fn area(&self) -> u32 {
+        (self.x1 - self.x0) as u32 * (self.y1 - self.y0) as u32
+    }
+}
+
+/// Marks the "back" button: both games put their Back arrow / Cancel button in the bottom-left corner
+/// of the touch screen. Of the hotspots touching that corner (`x0 <= 8`, `y1 >= 184`) the leftmost,
+/// then lowest, one is flagged; other screens are left unflagged (B then does nothing).
+pub fn mark_back_corner(spots: &mut [Hotspot]) {
+    let best = spots
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.x0 <= 8 && h.y1 >= 184)
+        .min_by_key(|(_, h)| (h.x0, 255 - h.y1))
+        .map(|(i, _)| i);
+    if let Some(i) = best {
+        spots[i].back = true;
+    }
+}
+
+/// Supplies the hotspots of the screen currently shown. Called once per emulated frame, after
+/// `run_frame`, so a provider may keep per-frame state (e.g. which widgets were updated lately).
+pub type HotspotProvider = Box<dyn FnMut(&nds::Nds) -> Vec<Hotspot>>;
+
+/// Outlines `spots` on the touch screen half of a 256x384 `0x00RRGGBB` framebuffer: green, the
+/// back button yellow, the `focus` one thick red.
+pub fn draw_overlay(fb: &mut [u32], spots: &[Hotspot], focus: Option<usize>) {
+    for (i, h) in spots.iter().enumerate() {
+        let (col, thick) = if Some(i) == focus {
+            (0x00FF_2020, 2)
+        } else if h.back {
+            (0x00FF_E020, 1)
+        } else {
+            (0x0020_E040, 1)
+        };
+        for t in 0..thick {
+            outline(fb, h.x0 as i32 + t, h.y0 as i32 + t, h.x1 as i32 - t, h.y1 as i32 - t, col);
+        }
+    }
+}
+
+fn outline(fb: &mut [u32], x0: i32, y0: i32, x1: i32, y1: i32, col: u32) {
+    let mut put = |x: i32, y: i32| {
+        if (0..256).contains(&x) && (0..192).contains(&y) {
+            if let Some(p) = fb.get_mut((192 + y as usize) * 256 + x as usize) {
+                *p = col;
+            }
+        }
+    };
+    for x in x0..=x1 {
+        put(x, y0);
+        put(x, y1);
+    }
+    for y in y0..=y1 {
+        put(x0, y);
+        put(x1, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_is_the_bottom_left_corner_button() {
+        let mut v = vec![Hotspot::new(17, 42, 241, 94), Hotspot::new(41, 163, 101, 191), Hotspot::new(0, 162, 29, 191)];
+        mark_back_corner(&mut v);
+        assert_eq!(v.iter().map(|h| h.back).collect::<Vec<_>>(), [false, false, true]);
+        // A screen without a corner button has no back.
+        let mut w = vec![Hotspot::new(17, 42, 241, 94), Hotspot::new(106, 163, 166, 191)];
+        mark_back_corner(&mut w);
+        assert!(w.iter().all(|h| !h.back));
+    }
+
+    #[test]
+    fn centre_and_containment_use_inclusive_corners() {
+        let h = Hotspot::new(10, 20, 20, 40);
+        assert_eq!(h.center(), (15, 30));
+        assert!(h.contains(10, 20) && h.contains(20, 40) && !h.contains(21, 40));
+    }
+}

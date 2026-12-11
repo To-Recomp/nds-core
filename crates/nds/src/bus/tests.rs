@@ -1,5 +1,6 @@
 //! Bus-level unit tests (no leaf modules are constructed).
 
+use super::io::{obj_cover_px, TOUCH_OVERLAY_PX, TOUCH_STABLE_FRAMES};
 use super::*;
 use crate::BlockFn;
 use std::cell::RefCell;
@@ -541,4 +542,105 @@ fn arm9_caches_charge_hits_cheaply_once_enabled_through_cp15() {
     cpu.cp15_write(&mut b, 0, 7, 6, 0, 0);
     assert_eq!(b.access_cost(A9, 0x0200_1000, true), miss);
     assert_eq!(b.fetch_cost(A9, 0x0200_2000, true), hit, "I-cache survives a D-cache invalidate");
+}
+
+const POWCNT1: u32 = 0x0400_0304;
+const DISPCNT_A: u32 = 0x0400_0000;
+const OAM_A: u32 = 0x0700_0000;
+
+/// Bus with engine A on the lower screen showing BG0 as 3D (a gameplay frame).
+fn bus_3d_on_touch_screen() -> Bus {
+    let mut b = Bus::new(vec![0; 0x1000], None);
+    b.write16(A9, POWCNT1, 0x020F);
+    b.write32(A9, DISPCNT_A, 0x0001_1108); // BG0 on + 3D, OBJ on
+    // every OBJ off (attr0 bit 9 = disable) so only the ones a test enables count
+    for i in 0..128 {
+        b.write16(A9, OAM_A + i * 8, 0x0200);
+    }
+    b
+}
+
+fn set_obj(b: &mut Bus, i: u32, a0: u16, a1: u16) {
+    b.write16(A9, OAM_A + i * 8, a0);
+    b.write16(A9, OAM_A + i * 8 + 2, a1);
+}
+
+fn vblanks(b: &mut Bus, n: usize) {
+    for _ in 0..n {
+        b.sample_touch_context();
+    }
+}
+
+#[test]
+fn obj_cover_counts_clipped_enabled_sprites_once() {
+    let mut oam = vec![0u8; 0x400];
+    fn put(oam: &mut [u8], i: usize, a0: u16, a1: u16) {
+        oam[i * 8..i * 8 + 2].copy_from_slice(&a0.to_le_bytes());
+        oam[i * 8 + 2..i * 8 + 4].copy_from_slice(&a1.to_le_bytes());
+    }
+    for i in 0..128 {
+        put(&mut oam, i, 0x0200, 0); // disabled
+    }
+    assert_eq!(obj_cover_px(&oam), 0);
+    put(&mut oam, 0, 100, 0xC000 | 10); // 64x64 square at (10,100): fully on screen
+    put(&mut oam, 1, 0x4000 | 180, 0x4000 | 250); // 32x8 at (250,180): clipped to 6x8
+    put(&mut oam, 2, 0, 0x1F8); // 8x8 at x=-8: fully off screen
+    put(&mut oam, 3, 40, 0x8000 | 60); // 32x32 at (60,40)
+    assert_eq!(obj_cover_px(&oam), 64 * 64 + 6 * 8 + 32 * 32);
+    // a rotation/scaling sprite with the double-size flag covers twice its size in each axis
+    put(&mut oam, 4, 0x0300 | 20, 100); // 8x8 double -> 16x16 at (100,20)
+    assert_eq!(obj_cover_px(&oam), 64 * 64 + 6 * 8 + 32 * 32 + 16 * 16);
+}
+
+#[test]
+fn touch_screen_3d_needs_stable_3d_on_the_lower_screen() {
+    let mut b = bus_3d_on_touch_screen();
+    assert!(!b.touch_screen_is_3d(), "nothing sampled yet");
+    vblanks(&mut b, 1 + TOUCH_STABLE_FRAMES as usize);
+    assert!(b.touch_screen_is_3d());
+    // engine A back on the upper screen: the touch screen no longer shows the 3D world
+    b.write16(A9, POWCNT1, 0x820F);
+    vblanks(&mut b, 1);
+    assert!(!b.touch_screen_is_3d());
+    // BG0 is a plain 2D layer
+    b.write16(A9, POWCNT1, 0x020F);
+    b.write32(A9, DISPCNT_A, 0x0001_1100);
+    vblanks(&mut b, 10);
+    assert!(!b.touch_screen_is_3d());
+}
+
+#[test]
+fn touch_screen_3d_ignores_screens_flipped_every_frame() {
+    // Cinematics and title screens show the 3D picture on both screens by swapping them each frame.
+    let mut b = bus_3d_on_touch_screen();
+    for i in 0..40 {
+        b.write16(A9, POWCNT1, if i % 2 == 0 { 0x020F } else { 0x820F });
+        vblanks(&mut b, 1);
+        assert!(!b.touch_screen_is_3d());
+    }
+    b.write16(A9, POWCNT1, 0x020F);
+    vblanks(&mut b, 1 + TOUCH_STABLE_FRAMES as usize);
+    assert!(b.touch_screen_is_3d());
+}
+
+#[test]
+fn touch_screen_3d_ends_under_a_big_sprite_overlay() {
+    let mut b = bus_3d_on_touch_screen();
+    // gameplay HUD: a few small sprites (Menu button, hearts)
+    set_obj(&mut b, 0, 0x4000 | 168, 0x8000); // shape 1 size 2 = 32x16 at (0,168)
+    set_obj(&mut b, 1, 4, 0x4000 | 4); // 16x16
+    vblanks(&mut b, 10);
+    assert!(b.touch_obj_cover_px() < TOUCH_OVERLAY_PX);
+    assert!(b.touch_screen_is_3d());
+    // a menu bar / dialogue box: wide 64x32 sprites across the screen's lower half
+    for i in 0..8u16 {
+        set_obj(&mut b, 2 + i as u32, 0x4000 | 120, 0xC000 | (i * 32));
+    }
+    assert!(b.touch_obj_cover_px() >= TOUCH_OVERLAY_PX);
+    assert!(!b.touch_screen_is_3d(), "no vblank needed: the overlay is read live");
+    // closing it restores the walk context
+    for i in 0..8u32 {
+        set_obj(&mut b, 2 + i, 0x0200, 0);
+    }
+    assert!(b.touch_screen_is_3d());
 }

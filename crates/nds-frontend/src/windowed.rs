@@ -2,6 +2,7 @@
 use crate::audio::AudioOut;
 use crate::input::{map_key, window_to_touch, Layout};
 use crate::gamepad::{Gamepad, PadOutput, PadProfile};
+use crate::hotspot::{Hotspot, HotspotProvider};
 use crate::save::SaveWriter;
 use crate::{FB_H, FB_W, FPS};
 use std::num::NonZeroU32;
@@ -29,6 +30,8 @@ pub struct WindowOpts {
     pub fullscreen: bool,
     /// Touch-screen positions the gamepad gestures use (e.g. the game's Menu button).
     pub pad: PadProfile,
+    /// The game's touch hotspots (enables focus navigation in menus); called once per frame.
+    pub hotspots: Option<HotspotProvider>,
 }
 
 impl Default for WindowOpts {
@@ -41,6 +44,7 @@ impl Default for WindowOpts {
             stats: false,
             fullscreen: false,
             pad: PadProfile::default(),
+            hotspots: None,
         }
     }
 }
@@ -56,6 +60,8 @@ struct App {
     pad: Gamepad,
     /// Pad cursor position to draw on the touch screen (when used recently).
     pad_cursor: Option<(u8, u8)>,
+    /// Focused hotspot to outline (pad menu navigation).
+    focus: Option<Hotspot>,
     focused: bool,
     mouse: PhysicalPosition<f64>,
     touching: bool,
@@ -94,10 +100,15 @@ impl App {
         let pad = self.pad.poll(!self.nds.touch_screen_is_3d());
         let pad = if self.focused { pad } else { PadOutput::default() };
         self.pad_cursor = pad.cursor;
+        self.focus = pad.focus;
         let t = self.touch().or(pad.touch);
         self.nds.set_input(self.keys | pad.keys, t);
         self.nds.set_mic_blow(pad.blow);
         self.nds.run_frame();
+        if let Some(p) = self.opts.hotspots.as_mut() {
+            let spots = p(&self.nds);
+            self.pad.set_hotspots(&spots);
+        }
         self.abuf.clear();
         self.nds.drain_audio(&mut self.abuf);
         if let Some(a) = &self.audio {
@@ -142,6 +153,12 @@ impl App {
                 *d = src[sx as usize] & 0x00FF_FFFF;
             }
         }
+        if let Some(h) = self.focus {
+            let s = l.scale;
+            let (x0, y0) = (ox as f64 + h.x0 as f64 * s, oy as f64 + (192.0 + h.y0 as f64) * s);
+            let (x1, y1) = (ox as f64 + (h.x1 as f64 + 1.0) * s, oy as f64 + (192.0 + h.y1 as f64 + 1.0) * s);
+            draw_rect(&mut buf[..], ww, wh, (x0 as i32, y0 as i32, x1 as i32, y1 as i32), (s * 1.5).max(3.0) as i32);
+        }
         if let Some((cx, cy)) = self.pad_cursor {
             let x = ox as f64 + (cx as f64 + 0.5) * l.scale;
             let y = oy as f64 + (192.0 + cy as f64 + 0.5) * l.scale;
@@ -167,6 +184,27 @@ fn draw_cross(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, arm: i32) {
     for d in -arm..=arm {
         put(x + d, y, 0xFFFFFF);
         put(x, y + d, 0xFFFFFF);
+    }
+}
+
+/// Focus outline: a white frame with a dark rim, `t` pixels thick, drawn just inside `r` = (x0, y0, x1, y1).
+fn draw_rect(buf: &mut [u32], w: usize, h: usize, r: (i32, i32, i32, i32), t: i32) {
+    let mut put = |x: i32, y: i32, c: u32| {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            buf[y as usize * w + x as usize] = c;
+        }
+    };
+    for k in 0..t + 2 {
+        let c = if k == 0 || k == t + 1 { 0x0000_0000 } else { 0x00FF_FFFF };
+        let (x0, y0, x1, y1) = (r.0 + k, r.1 + k, r.2 - 1 - k, r.3 - 1 - k);
+        for x in x0..=x1 {
+            put(x, y0, c);
+            put(x, y1, c);
+        }
+        for y in y0..=y1 {
+            put(x0, y, c);
+            put(x1, y, c);
+        }
     }
 }
 
@@ -329,6 +367,7 @@ pub fn run_windowed(nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
         keys: 0,
         pad,
         pad_cursor: None,
+        focus: None,
         focused: true,
         mouse: PhysicalPosition::new(0.0, 0.0),
         touching: false,

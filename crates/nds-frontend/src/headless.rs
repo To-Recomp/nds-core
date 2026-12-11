@@ -19,6 +19,8 @@ pub struct HeadlessOpts {
     pub wav: Option<PathBuf>,
     pub stats: bool,
     pub save_path: Option<PathBuf>,
+    /// Game-specific touch hotspots (interactive mode: `hotspots` / `hshot` commands).
+    pub hotspots: Option<crate::hotspot::HotspotProvider>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,10 +122,33 @@ fn restore(name: &str) -> bool {
     }
 }
 
+/// NDS_TOUCH3D_LOG=path: appends `f<frame> touch3d=<bool> <video summary>` whenever
+/// `Nds::touch_screen_is_3d` changes (and for the first frame).
+struct Touch3dLog {
+    out: Option<std::fs::File>,
+    last: Option<bool>,
+}
+
+impl Touch3dLog {
+    fn open() -> Self {
+        let out = std::env::var("NDS_TOUCH3D_LOG").ok().and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+        Touch3dLog { out, last: None }
+    }
+
+    fn frame(&mut self, n: u64, nds: &nds::Nds) {
+        let Some(f) = self.out.as_mut() else { return };
+        let v = nds.touch_screen_is_3d();
+        if self.last != Some(v) {
+            self.last = Some(v);
+            let _ = writeln!(f, "f{n} touch3d={v} {}", nds.bus.debug_video());
+        }
+    }
+}
+
 /// Debug driver (NDS_INTERACTIVE=1): reads commands from stdin, one per line, so a live machine can be
 /// played step by step (see docs/playtest/CHEATS.md). Commands: `run N keys_hex [x y]`, `shot PATH`,
 /// `poke ADDR VAL [BYTES]`, `peek ADDR LEN`, `save PATH`, `quit`. Numbers are decimal or 0x hex.
-fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSummary, String> {
+fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<HeadlessSummary, String> {
     use std::io::BufRead;
     let num = |s: &str| -> u64 {
         match s.strip_prefix("0x") {
@@ -136,6 +161,9 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
     let mut wav_data: Vec<i16> = Vec::new();
     let mut rec = false;
     nds.bus.debug_keep_3d(true);
+    let mut t3d_log = Touch3dLog::open();
+    let mut spots: Vec<crate::hotspot::Hotspot> = Vec::new();
+    let mut pad = crate::gamepad::PadMapper::default();
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
         let w: Vec<&str> = line.split_whitespace().collect();
@@ -151,8 +179,55 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                         wav_data.extend_from_slice(&abuf);
                     }
                     frames += 1;
+                    t3d_log.frame(frames, &nds);
+                    if let Some(p) = opts.hotspots.as_mut() {
+                        spots = p(&nds);
+                    }
                 }
                 println!("ok frame {frames}");
+            }
+            ["pad", n, k, lx, ly, held @ ..] => {
+                // Drive the real pad mapper: N frames with DS keys K, left stick (LX, LY; y up) and held
+                // buttons from `a` `b` `l3` `rt`; the game's hotspots feed the focus navigation.
+                use crate::input::{KEY_A, KEY_B};
+                let (a, b) = (held.contains(&"a"), held.contains(&"b"));
+                let mut out = String::new();
+                for _ in 0..num(n) {
+                    let i = crate::gamepad::PadInput {
+                        keys: num(k) as u16 | if a { KEY_A } else { 0 } | if b { KEY_B } else { 0 },
+                        walk: (lx.parse().unwrap_or(0.0), ly.parse().unwrap_or(0.0)),
+                        pen: held.contains(&"rt"),
+                        slash_v: a,
+                        slash_h: b,
+                        toggle: held.contains(&"l3"),
+                        menu_screen: !nds.touch_screen_is_3d(),
+                        ..Default::default()
+                    };
+                    let o = pad.frame(&i);
+                    nds.set_input(o.keys, o.touch);
+                    nds.run_frame();
+                    frames += 1;
+                    if let Some(p) = opts.hotspots.as_mut() {
+                        spots = p(&nds);
+                        pad.set_hotspots(&spots);
+                    }
+                    out = format!("focus={:?} touch={:?} keys={:#x}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys);
+                }
+                println!("ok frame {frames} {out}");
+            }
+            ["hotspots"] => {
+                let l: Vec<String> = spots
+                    .iter()
+                    .map(|h| format!("{},{},{},{}{}", h.x0, h.y0, h.x1, h.y1, if h.back { ",back" } else { "" }))
+                    .collect();
+                println!("{}", l.join(" "));
+            }
+            ["hshot", p, rest @ ..] => {
+                // Screenshot with the hotspots outlined on the touch screen (optional focus index).
+                let mut fb = nds.framebuffer().to_vec();
+                crate::hotspot::draw_overlay(&mut fb, &spots, rest.first().map(|f| num(f) as usize));
+                write_png(Path::new(p), &fb)?;
+                println!("ok {}", spots.len());
             }
             ["shot", p] => {
                 write_png(Path::new(p), nds.framebuffer())?;
@@ -175,6 +250,9 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
                 // Both engines' regs + OAM and the last swapped 3D polygon list, to a text file.
                 std::fs::write(p, nds.bus.debug_dump()).map_err(|e| e.to_string())?;
                 println!("ok");
+            }
+            ["video"] => {
+                println!("{}", nds.bus.debug_video());
             }
             ["spu"] => {
                 println!("{}", nds.bus.debug_spu().replace('\n', ";"));
@@ -293,9 +371,9 @@ fn run_interactive(mut nds: nds::Nds, opts: &HeadlessOpts) -> Result<HeadlessSum
     Ok(HeadlessSummary { frames, fb_hash: 0, audio_hash: 0, audio_frames: 0 })
 }
 
-pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSummary, String> {
+pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<HeadlessSummary, String> {
     if std::env::var("NDS_INTERACTIVE").is_ok() {
-        return run_interactive(nds, &opts);
+        return run_interactive(nds, &mut opts);
     }
     let mut script = match &opts.script {
         Some(p) => {
@@ -349,6 +427,7 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
         .map(|v| v.split(',').filter_map(|e| Some((parse_u(e.split_once(':')?.0)?, e.split_once(':')?.1.to_string()))).collect())
         .unwrap_or_default();
     nds.bus.debug_keep_3d(!dumps.is_empty());
+    let mut t3d_log = Touch3dLog::open();
     for f in 0..opts.frames {
         for &(pf, a, v, b) in &pokes {
             if pf == f {
@@ -369,6 +448,7 @@ pub fn run_headless(mut nds: nds::Nds, opts: HeadlessOpts) -> Result<HeadlessSum
             nds.set_input(k, t);
         }
         nds.run_frame();
+        t3d_log.frame(f + 1, &nds);
         abuf.clear();
         nds.drain_audio(&mut abuf);
         for s in &abuf {

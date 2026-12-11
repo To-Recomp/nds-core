@@ -160,6 +160,9 @@ pub struct Bus {
     postflg: [u8; 2],
     powcnt1: u16,
     powcnt2: u8,
+    /// Touch-screen context sampled at each vblank (see `Bus::touch_screen_is_3d`).
+    touch3d_raw: bool,
+    touch3d_age: u8,
     biosprot: u32,
     divcnt: u16,
     div_numer: u64,
@@ -282,6 +285,8 @@ impl Bus {
             postflg: [0; 2],
             powcnt1: 0x820F,
             powcnt2: 0,
+            touch3d_raw: false,
+            touch3d_age: 0,
             biosprot: 0,
             divcnt: 0,
             div_numer: 0,
@@ -822,7 +827,7 @@ impl Bus {
     pub fn debug_video(&self) -> String {
         let r = |g: &Option<Box<Gpu2d>>, o: u32, s: u8| g.as_ref().map_or(0, |g| g.read_reg(o, s));
         format!(
-            "ts={} touch={:?} powcnt1={:04x} A: dispcnt={:08x} bright={:04x} bldcnt={:04x} | B: dispcnt={:08x} bright={:04x} touch3d={}",
+            "ts={} touch={:?} powcnt1={:04x} A: dispcnt={:08x} bright={:04x} bldcnt={:04x} | B: dispcnt={:08x} bright={:04x} touch3d={} objpx={}",
             self.spi.touch_samples,
             self.spi.touch,
             self.powcnt1,
@@ -832,6 +837,7 @@ impl Bus {
             r(&self.gpu2d_b, 0, 4),
             r(&self.gpu2d_b, 0x6C, 2),
             self.touch_screen_is_3d(),
+            self.touch_obj_cover_px(),
         )
     }
 

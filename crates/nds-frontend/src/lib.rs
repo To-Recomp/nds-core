@@ -3,8 +3,10 @@
 //! Game crates attach their `CodeProvider` with `nds.set_code_provider(..)` and then call
 //! [`run_windowed`] or [`run_headless`].
 pub mod audio;
+pub mod focus;
 pub mod gamepad;
 pub mod headless;
+pub mod hotspot;
 pub mod input;
 pub mod resample;
 pub mod save;
@@ -12,6 +14,7 @@ pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
 pub use gamepad::PadProfile;
+pub use hotspot::{Hotspot, HotspotProvider};
 pub use windowed::{run_windowed, WindowOpts};
 
 /// Framebuffer geometry: 256x384, top screen first.

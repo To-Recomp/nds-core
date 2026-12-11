@@ -78,6 +78,7 @@ impl Bus {
         }
         self.dma_trigger(0, 1);
         self.dma_trigger(1, 1);
+        self.sample_touch_context();
         self.frame_done = true;
     }
 

@@ -441,11 +441,35 @@ impl Bus {
         self.spi.mic_blow = blow;
     }
 
-    /// True when engine A (the only one with the 3D layer) is on the lower, touch-sensitive screen
-    /// and has its 3D BG0 enabled, i.e. the touch screen shows the game's world view. Frontends use
-    /// it to tell gameplay (walk by pen) from menus (point and click).
+    /// True when the touch screen shows the game's 3D world view and nothing needing the pen
+    /// covers it, i.e. gameplay (walk by pen) as opposed to menus (point and click). Frontends use
+    /// it to switch the stick between walking and a cursor. Rules, all from video state only:
+    /// - engine A (the only one with the 3D layer) is routed to the lower screen
+    ///   (POWCNT1 bit 15 clear) and has BG0 = 3D (DISPCNT bit 3);
+    /// - that has held for `TOUCH_STABLE_FRAMES` vblanks: cinematics and title screens flip the
+    ///   screens every frame to show the 3D picture on both, which is no touch scene;
+    /// - the sprite layer covers less than `TOUCH_OVERLAY_PX` of the screen: menu bars, dialogue
+    ///   and choice boxes, save prompts are OBJ overlays on top of a still-enabled 3D layer, while
+    ///   the gameplay HUD (hearts, Menu button, item slots) is a small fraction of it.
     pub fn touch_screen_is_3d(&self) -> bool {
-        self.powcnt1 & 0x8000 == 0 && self.gpu2d_a.as_ref().is_some_and(|g| g.bg0_is_3d())
+        self.touch3d_raw && self.touch3d_age >= TOUCH_STABLE_FRAMES && self.touch_obj_cover_px() < TOUCH_OVERLAY_PX
+    }
+
+    /// Called at each vblank: samples whether engine A shows its 3D layer on the touch screen and
+    /// for how many vblanks that value has not changed.
+    pub(crate) fn sample_touch_context(&mut self) {
+        let raw = self.powcnt1 & 0x8000 == 0 && self.gpu2d_a.as_ref().is_some_and(|g| g.bg0_is_3d());
+        if raw != self.touch3d_raw {
+            self.touch3d_raw = raw;
+            self.touch3d_age = 0;
+        } else {
+            self.touch3d_age = self.touch3d_age.saturating_add(1);
+        }
+    }
+
+    /// Screen area (pixels) covered by the bounding boxes of engine A's visible OBJs.
+    pub fn touch_obj_cover_px(&self) -> u32 {
+        obj_cover_px(&self.oam[..0x400])
     }
 
     fn keypad_irq_check(&mut self) {
@@ -858,4 +882,44 @@ impl Bus {
         self.dma_trigger(0, 5);
         self.dma_trigger(1, 5);
     }
+}
+
+/// Vblanks the touch screen must keep showing the 3D layer before it counts as the world view.
+pub const TOUCH_STABLE_FRAMES: u8 = 3;
+/// Sprite coverage (pixels of 256x192) from which the touch screen counts as a menu / dialogue:
+/// measured gameplay HUDs cover ~2.2-2.7k (train driving UI up to ~8.3k), menu bars 14k+, dialogue
+/// and choice boxes 25k+.
+pub const TOUCH_OVERLAY_PX: u32 = 11_000;
+
+/// Pixels of the 256x192 screen covered by the (clipped) bounding boxes of the enabled OBJs in
+/// `oam` (128 entries of 8 bytes). Overlaps are counted once per sprite: a coarse measure of how
+/// much of the screen the 2D overlay (menu bars, dialogue boxes, buttons) occupies.
+pub fn obj_cover_px(oam: &[u8]) -> u32 {
+    const SIZES: [[(i32, i32); 4]; 3] = [
+        [(8, 8), (16, 16), (32, 32), (64, 64)],
+        [(16, 8), (32, 8), (32, 16), (64, 32)],
+        [(8, 16), (8, 32), (16, 32), (32, 64)],
+    ];
+    let r16 = |o: usize| u16::from_le_bytes([oam[o], oam[o + 1]]) as i32;
+    let mut total = 0;
+    for i in 0..128 {
+        let (a0, a1) = (r16(i * 8), r16(i * 8 + 2));
+        let rot = a0 & 0x100 != 0;
+        if (!rot && a0 & 0x200 != 0) || a0 >> 14 == 3 {
+            continue;
+        }
+        let (mut w, mut h) = SIZES[(a0 >> 14) as usize][(a1 >> 14) as usize];
+        if rot && a0 & 0x200 != 0 {
+            (w, h) = (w * 2, h * 2);
+        }
+        let y = a0 & 255;
+        let x = ((a1 & 0x1FF) << 23) >> 23;
+        // Y wraps at 256: a box starting below the screen can still enter from the top.
+        let vis_h = (h.min(192 - y.min(192))).max(0) + if y + h > 256 { (y + h - 256).min(192) } else { 0 };
+        let vis_w = (x + w).min(256) - x.max(0);
+        if vis_w > 0 && vis_h > 0 {
+            total += (vis_w * vis_h) as u32;
+        }
+    }
+    total
 }
