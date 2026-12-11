@@ -441,6 +441,13 @@ impl Bus {
         self.spi.mic_blow = blow;
     }
 
+    /// True when engine A (the only one with the 3D layer) is on the lower, touch-sensitive screen
+    /// and has its 3D BG0 enabled, i.e. the touch screen shows the game's world view. Frontends use
+    /// it to tell gameplay (walk by pen) from menus (point and click).
+    pub fn touch_screen_is_3d(&self) -> bool {
+        self.powcnt1 & 0x8000 == 0 && self.gpu2d_a.as_ref().is_some_and(|g| g.bg0_is_3d())
+    }
+
     fn keypad_irq_check(&mut self) {
         for c in 0..2 {
             let k = self.keycnt[c];

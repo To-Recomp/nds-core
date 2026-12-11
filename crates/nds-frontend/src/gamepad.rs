@@ -33,6 +33,8 @@ const SPIN_FRAMES: u32 = 24;
 const SPIN_TURNS: f32 = 1.15;
 /// Slash gesture: a straight stroke of `2 * SLASH_HALF` pixels drawn in `SLASH_FRAMES` frames.
 const SLASH_HALF: f32 = 40.0;
+/// A change of screen context must last this many frames before it is taken into account.
+const CONTEXT_DEBOUNCE_FRAMES: u32 = 10;
 const SLASH_FRAMES: u32 = 8;
 /// Games sample the touch screen every few frames and ignore shorter pen-downs.
 const PEN_MIN_FRAMES: u32 = 8;
@@ -69,6 +71,8 @@ pub struct PadInput {
     pub menu: bool,
     /// Toggle cursor mode for the left stick (edge-triggered).
     pub toggle: bool,
+    /// The touch screen does not show the 3D world (menus, file select, ...).
+    pub menu_screen: bool,
 }
 
 /// What to feed the machine this frame.
@@ -87,13 +91,14 @@ enum Gesture {
     SlashH,
     Spin,
     Menu,
+    Click,
 }
 
 impl Gesture {
     fn frames(self) -> u32 {
         match self {
             Gesture::Spin => SPIN_FRAMES,
-            Gesture::SlashV | Gesture::SlashH | Gesture::Menu => SLASH_FRAMES,
+            Gesture::SlashV | Gesture::SlashH | Gesture::Menu | Gesture::Click => SLASH_FRAMES,
         }
     }
 }
@@ -110,8 +115,11 @@ pub struct PadMapper {
     gesture: Option<(Gesture, u32, (f32, f32))>,
     /// Previous state of the edge-triggered buttons: slash_v, slash_h, spin, menu, toggle.
     prev: [bool; 5],
-    /// Left stick moves the cursor instead of walking.
-    left_cursor: bool,
+    /// Cursor mode forced on with L3 (otherwise it follows the menu context).
+    forced: bool,
+    /// The touch screen shows a menu (debounced `menu_screen`): left stick = cursor, A = click.
+    menu_ctx: bool,
+    ctx_frames: u32,
 }
 
 impl Default for PadMapper {
@@ -148,7 +156,9 @@ impl PadMapper {
             visible: 0,
             gesture: None,
             prev: [false; 5],
-            left_cursor: false,
+            forced: false,
+            menu_ctx: false,
+            ctx_frames: 0,
         }
     }
 
@@ -159,6 +169,7 @@ impl PadMapper {
             Gesture::SlashV => px(c.0, c.1 + SLASH_HALF * t),
             Gesture::SlashH => px(c.0 + SLASH_HALF * t, c.1),
             Gesture::Menu => self.profile.menu,
+            Gesture::Click => px(c.0, c.1),
             Gesture::Spin => {
                 let a = std::f32::consts::TAU * SPIN_TURNS * k as f32 / SPIN_FRAMES as f32;
                 px(c.0 + SPIN_RADIUS * a.sin(), c.1 - SPIN_RADIUS * a.cos())
@@ -173,8 +184,22 @@ impl PadMapper {
             (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4));
         self.prev = now;
 
-        // Which stick drives the cursor: the right one, or the stronger of the two in cursor mode.
-        let cursor_stick = if self.left_cursor && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
+        // Menu context: the touch screen has stopped showing the 3D world (debounced).
+        if i.menu_screen != self.menu_ctx {
+            self.ctx_frames += 1;
+            if self.ctx_frames >= CONTEXT_DEBOUNCE_FRAMES {
+                self.menu_ctx = i.menu_screen;
+                self.ctx_frames = 0;
+            }
+        } else {
+            self.ctx_frames = 0;
+        }
+        if p_toggle {
+            self.forced = !self.forced;
+        }
+        // In cursor mode the left stick moves the cursor too (the stronger stick wins).
+        let cursor_mode = self.forced || self.menu_ctx;
+        let cursor_stick = if cursor_mode && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
         let mut cursor_used = i.pen;
         if let Some((d, m)) = radial(cursor_stick, CURSOR_DEADZONE) {
             let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
@@ -182,18 +207,18 @@ impl PadMapper {
             self.cursor.1 = (self.cursor.1 - d.1 * s).clamp(0.0, 191.0);
             cursor_used = true;
         }
-        if cursor_used || self.left_cursor {
+        if cursor_used || cursor_mode {
             self.visible = CURSOR_VISIBLE_FRAMES;
         } else {
             self.visible = self.visible.saturating_sub(1);
         }
 
-        if p_toggle {
-            self.left_cursor = !self.left_cursor;
-        }
         // Start a gesture (the last pressed button wins); centre = cursor if in use, else Link.
+        // In a menu, A clicks at the cursor and the attack gestures are disabled.
         let started = if p_menu {
             Some(Gesture::Menu)
+        } else if self.menu_ctx {
+            p_v.then_some(Gesture::Click)
         } else if p_spin {
             Some(Gesture::Spin)
         } else if p_h {
@@ -207,13 +232,9 @@ impl PadMapper {
             let c = if self.visible > 0 { self.cursor } else { CENTER };
             self.gesture = Some((g, 0, c));
             if g == Gesture::Menu {
-                // The menu is navigated with the cursor stick(s): toggle the mode and start the
-                // cursor on the menu button.
-                self.left_cursor = !self.left_cursor;
-                if self.left_cursor {
-                    self.cursor = (self.profile.menu.0 as f32, self.profile.menu.1 as f32);
-                    self.visible = CURSOR_VISIBLE_FRAMES;
-                }
+                // Leave the cursor on the Menu button so a menu that opens can be navigated.
+                self.cursor = (self.profile.menu.0 as f32, self.profile.menu.1 as f32);
+                self.visible = CURSOR_VISIBLE_FRAMES;
             }
         }
         let gesture_pt = self.gesture.map(|(g, k, c)| self.gesture_point(g, k, c));
@@ -225,7 +246,7 @@ impl PadMapper {
             gesture_pt
         } else if i.pen {
             Some(px(self.cursor.0, self.cursor.1))
-        } else if self.left_cursor {
+        } else if cursor_mode {
             None
         } else {
             radial(i.walk, WALK_DEADZONE).map(|(d, m)| {
@@ -282,7 +303,7 @@ impl Gamepad {
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
-    pub fn poll(&mut self) -> PadOutput {
+    pub fn poll(&mut self, menu_screen: bool) -> PadOutput {
         use gilrs::{Axis, Button, EventType};
         let Some(g) = self.gilrs.as_mut() else { return PadOutput::default() };
         while let Some(ev) = g.next_event() {
@@ -332,6 +353,7 @@ impl Gamepad {
             i.menu |= p.is_pressed(Button::West);
             i.toggle |= p.is_pressed(Button::LeftThumb);
         }
+        i.menu_screen = menu_screen;
         self.mapper.frame(&i)
     }
 }
@@ -500,21 +522,43 @@ mod tests {
     }
 
     #[test]
-    fn menu_button_taps_the_menu_and_switches_the_left_stick_to_the_cursor() {
-        let profile = PadProfile { menu: (225, 182) };
-        let mut m = PadMapper::new(profile);
+    fn menu_button_taps_the_menu_and_parks_the_cursor_on_it() {
+        let mut m = PadMapper::new(PadProfile { menu: (225, 182) });
         let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
         assert!(pts.len() >= SLASH_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)), "{pts:?}");
-        // The left stick no longer walks: it moves the cursor, which starts on the menu button.
-        let o = run(&mut m, PadInput { walk: (-1.0, 0.0), ..Default::default() }, 4);
+        let o = run(&mut m, PadInput::default(), 1);
+        assert_eq!(o.cursor, Some((225, 182)));
+    }
+
+    #[test]
+    fn a_menu_screen_turns_the_left_stick_into_a_cursor_and_a_into_a_click() {
+        let mut m = PadMapper::default();
+        let menu = |walk| PadInput { walk, menu_screen: true, ..Default::default() };
+        // Debounced: the first frames of the menu screen still walk.
+        let o = run(&mut m, menu((1.0, 0.0)), 3);
+        assert_eq!(o.touch, Some((208, 96)));
+        let o = run(&mut m, menu((1.0, 0.0)), CONTEXT_DEBOUNCE_FRAMES as usize);
         assert_eq!(o.touch, None);
-        let c = o.cursor.expect("cursor visible in cursor mode");
-        assert!(c.0 < 225 && c.1 == 182, "{c:?}");
-        // The pen is put down with RT at the cursor.
-        let o = run(&mut m, PadInput { pen: true, ..Default::default() }, 1);
-        assert_eq!(o.touch, o.cursor);
-        // Menu again: back to walking.
-        draw(&mut m, PadInput { menu: true, ..Default::default() });
+        let c = o.cursor.expect("cursor visible in a menu");
+        assert!(c.0 > 128, "{c:?}");
+        // A clicks at the cursor for the minimum tap duration.
+        let mut pts = vec![m.frame(&PadInput { slash_v: true, menu_screen: true, ..Default::default() }).touch];
+        pts.extend((0..20).map(|_| m.frame(&menu((0.0, 0.0))).touch));
+        let clicks: Vec<_> = pts.iter().flatten().collect();
+        assert_eq!(clicks.len(), SLASH_FRAMES as usize);
+        assert!(clicks.iter().all(|&&p| p == (c.0, c.1)), "{clicks:?} vs {c:?}");
+        // Slash and spin are disabled in menus.
+        let o = m.frame(&PadInput { slash_h: true, menu_screen: true, ..Default::default() });
+        assert_eq!(o.touch, None);
+        // Back to the 3D world: walking again.
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        assert_eq!(o.touch, Some((208, 96)));
+    }
+
+    #[test]
+    fn a_short_menu_flicker_does_not_change_the_mode() {
+        let mut m = PadMapper::default();
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize - 1);
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
         assert_eq!(o.touch, Some((208, 96)));
     }

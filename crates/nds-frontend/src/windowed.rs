@@ -91,7 +91,7 @@ impl App {
     }
 
     fn step_frame(&mut self) {
-        let pad = self.pad.poll();
+        let pad = self.pad.poll(!self.nds.touch_screen_is_3d());
         let pad = if self.focused { pad } else { PadOutput::default() };
         self.pad_cursor = pad.cursor;
         let t = self.touch().or(pad.touch);

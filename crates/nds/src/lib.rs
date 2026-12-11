@@ -120,6 +120,12 @@ impl Nds {
         self.bus.set_mic_blow(blow);
     }
 
+    /// True while the touch screen shows the 3D world view (gameplay); false in menus, file
+    /// select, title screens, ... See `Bus::touch_screen_is_3d`.
+    pub fn touch_screen_is_3d(&self) -> bool {
+        self.bus.touch_screen_is_3d()
+    }
+
     /// Save data if modified since last call.
     pub fn take_save(&mut self) -> Option<Vec<u8>> {
         self.bus.take_save()
