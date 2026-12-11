@@ -735,4 +735,57 @@ mod tests {
         // S' = S + 2 texels, T' = T + 4 texels
         assert_eq!((verts[0].s, verts[0].t), (48.0, 96.0));
     }
+
+    /// Texture matrix scaled by 256.0 (20.12) as Phantom Hourglass builds it for its sea/environment surfaces: a unit
+    /// normal/vertex coordinate maps to 256 raw (12.4) texcoord units, added to the S/T base.
+    fn texgen_setup(g: &mut Gpu3d, mode: u32) {
+        setup(g);
+        g.keep_last = true;
+        g.gx_cmd_port(0x10, 3);
+        g.gx_cmd_port(0x15, 0);
+        g.gx_cmd_port(0x1B, 0x10_0000);
+        g.gx_cmd_port(0x1B, 0x10_0000);
+        g.gx_cmd_port(0x1B, 0x10_0000);
+        g.gx_cmd_port(0x10, 1);
+        g.gx_cmd_port(0x2A, mode << 30);
+        g.gx_cmd_port(0x40, 0);
+        g.gx_cmd_port(0x22, 0x10 | (0x10 << 16)); // S = T = 1 texel
+    }
+
+    fn first_vertex_st(g: &mut Gpu3d) -> (f32, f32) {
+        g.gx_cmd_port(0x41, 0);
+        run(g);
+        let (_, verts, _, _) = g.last_geo.as_ref().unwrap();
+        (verts[0].s, verts[0].t)
+    }
+
+    #[test]
+    fn texgen_mode2_uses_untransformed_normal_scaled_by_matrix() {
+        let mut g = Gpu3d::new();
+        texgen_setup(&mut g, 2);
+        // Rotate the vector matrix a quarter turn (x -> y); the texgen normal must not follow it.
+        g.gx_cmd_port(0x10, 2);
+        for p in [0, 0x1000, 0, 0xFFFF_F000, 0, 0, 0, 0, 0x1000] {
+            g.gx_cmd_port(0x1A, p);
+        }
+        g.step(100_000);
+        assert_eq!(g.vecm[1], 0x1000);
+        g.gx_cmd_port(0x21, 0x100 | (0x80 << 10)); // n = (0.5, 0.25, 0)
+        vtx16(&mut g, 0, 0, 0);
+        vtx16(&mut g, 0x100, 0, 0);
+        vtx16(&mut g, 0, 0x100, 0);
+        // S' = 16 + 0.5*256, T' = 16 + 0.25*256
+        assert_eq!(first_vertex_st(&mut g), (16.0 + 128.0, 16.0 + 64.0));
+    }
+
+    #[test]
+    fn texgen_mode3_uses_vertex_scaled_by_matrix() {
+        let mut g = Gpu3d::new();
+        texgen_setup(&mut g, 3);
+        g.gx_cmd_port(0x21, 0x100); // the normal is irrelevant in vertex mode
+        vtx16(&mut g, 0x800, -0x400, 0); // v = (0.5, -0.25, 0)
+        vtx16(&mut g, 0x900, -0x400, 0);
+        vtx16(&mut g, 0x800, 0x400, 0);
+        assert_eq!(first_vertex_st(&mut g), (16.0 + 128.0, 16.0 - 64.0));
+    }
 }
