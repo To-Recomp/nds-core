@@ -653,7 +653,7 @@ fn entry_writes_fire_once_at_the_matching_entry_and_expire() {
         r
     };
     let mut b = bus();
-    let e = |pc, r0, addr, until| EntryWrite { cpu: A9, pc, r0: Some(r0), addr_reg: None, addr, value: 0xabcd, until };
+    let e = |pc, r0, addr, until| EntryWrite { cpu: A9, pc, r0: Some(r0), addr_reg: None, half: false, addr, value: 0xabcd, until };
     b.cycles = 100;
     b.entry_writes = vec![e(0x0200_1000, 7, 0x0200_0100, 1000), e(0x0200_1000, 8, 0x0200_0104, 50)];
     b.run_entry_writes(A9, 0x0200_2000, &regs(7));

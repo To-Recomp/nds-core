@@ -32,9 +32,12 @@ gestures (the spin circle, slashes). Everything else is activated in the game's 
   (key hit) / `this+0x18` (key) and the touch struct flags `touch+0x20` (bit 1 = pen released) before acting. The runtime records `(this, touch)`
   from the trace of the handler entry and injects, at `0x020b9614` (return of the update, any r0), `this+0x18 = key`, `this+0x1c = 1`,
   `touch+0x20 |= 2` (three `EntryWrite`s). No pen involved.
-- Dialogue / prompt choice rows: modal list + focus work (verified), direct activation is NOT finished: rows are listed without id, so A/B use the pen tap fallback. Attempted design (code kept in `activate_choice`, disabled): (class `0x020a248c(this, touch)`; id `0x40000000 | row << 24 | (this - 0x02000000)`): the provider lists the
-  rows (last one = `back`) and, while any choice list is alive, ONLY the rows (modal: keyboard keys and widgets under the prompt are dropped, so the
-  focus lands on the first row). Activation writes, as the handler is entered, `this+0x174 = row`, `touch+0x20 = 2` (pen released) and `touch+0x14 = {x, y}`
-  of the row centre, with the touch addresses relative to the handler's r1 (`EntryWrite::addr_reg`, the touch argument is a per-frame stack copy); the
-  handler then stores `this+0x172 = count - row - 1` and calls `0x020a1d8c(this, 1)` itself. (Calling that finish function directly between frames
-  froze the game: do not.)
+- Dialogue / prompt choice rows (class `0x020a248c(this, touch)`, `touch` = the static input struct `0x020b5066`, 2-byte aligned: `+0xc` touching,
+  `+0xe/+0x10` pen-down x/y, `+0x14/+0x16` release x/y, `+0x20` flags: bit0 down edge, bit1 release): hotspot id `0x40000000 | row << 24 | (this - 0x02000000)`.
+  While any choice list is alive ONLY its rows are listed (modal; keyboard keys / widgets under the prompt dropped, focus lands on the first row, B = last row).
+  Activation replays a real tap over `CHOICE_TAP_STEPS` = 8 frames from the hotspot provider (one `EntryWrite` batch per frame, 16-bit writes relative to the
+  handler's r1 via `EntryWrite::{addr_reg, half}`): frame 0 flags = 1 + down position (handler sets `this+0x174 = row`), frames 1-5 touching + position
+  (handler sets `this+0x178 = 1`), frame 6 flags = 2 + release position (handler stores `this+0x172 = count - row - 1` and runs `0x020a1d8c(this, 1)`).
+  If the list is still alive 14 frames later the rows lose their ids (pen tap fallback on the next press) until the list is gone.
+  Verified headless with `touch=None` on the name-entry prompt: A on Yes -> "right or left hand?" prompt, B -> back to the keyboard.
+  (Writing 32-bit words at r1+off silently hit the wrong address: the struct is not word aligned. Calling the finish function between frames froze the game.)

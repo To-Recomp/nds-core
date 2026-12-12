@@ -89,6 +89,8 @@ pub struct EntryWrite {
     pub addr_reg: Option<usize>,
     pub addr: u32,
     pub value: u32,
+    /// Write only the low 16 bits (`write16`), e.g. into a struct that is not word aligned.
+    pub half: bool,
     pub until: u64,
 }
 
@@ -556,7 +558,11 @@ impl Bus {
             } else if e.cpu as u8 == cpu as u8 && e.pc == pc && e.r0.map_or(true, |x| x == r0) {
                 self.entry_writes.swap_remove(i);
                 let addr = e.addr.wrapping_add(e.addr_reg.map_or(0, |n| r[n & 15]));
-                self.write32(cpu, addr, e.value);
+                if e.half {
+                    self.write16(cpu, addr, e.value as u16);
+                } else {
+                    self.write32(cpu, addr, e.value);
+                }
             } else {
                 i += 1;
             }
