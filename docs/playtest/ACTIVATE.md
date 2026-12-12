@@ -41,3 +41,16 @@ gestures (the spin circle, slashes). Everything else is activated in the game's 
   If the list is still alive 14 frames later the rows lose their ids (pen tap fallback on the next press) until the list is gone.
   Verified headless with `touch=None` on the name-entry prompt: A on Yes -> "right or left hand?" prompt, B -> back to the keyboard.
   (Writing 32-bit words at r1+off silently hit the wrong address: the struct is not word aligned. Calling the finish function between frames froze the game.)
+
+## Message boxes over live hotspots (ST)
+- Detection (`MessageActiveFn`, `WindowOpts::message_active` / `HeadlessOpts::message_active`, `PadInput::message`): the text box class (vtable
+  `0x020b49dc`) has a per-frame update `0x020a442c` (vtable slot 3, `this` = r0) that runs only while a box is open (printing, waiting with the orange
+  arrow, turning the page; checked with `rwatch` on the vtable slot: 6 calls in 6 frames while "Save complete." is up, 0 once dismissed). The
+  runtime records `(this, frame)` from the trace and reports "message up" when it ran within 3 frames and no choice list is alive (a Yes/No prompt is
+  also drawn in a message box; its rows keep the focus). The state byte `this+0x10` is NOT usable (0 while "Save complete." waits).
+- Mapper: with `message` up, focus navigation is off (no outline, A/B not captured as focus clicks) and, with `PadProfile::dialogue_keys` (ST), A/B are
+  forwarded as DS keys. When the box disappears the focus is re-acquired. PH leaves `message_active` unset (its text boxes are still tapped).
+- Verified headless: name entry -> Yes / right-handed -> "Saving..." then "Save complete." over the live keyboard: `focus=None` for the whole box,
+  A gives `keys=0x1, touch=None, activate=None` (no key clicked) and the game continues to Select File; the focus is back on the keyboard
+  / prompt rows when no box is up. Gap: on the frames between a prompt closing and the next box opening nothing is up yet, so a press there still
+  hits the focused element.

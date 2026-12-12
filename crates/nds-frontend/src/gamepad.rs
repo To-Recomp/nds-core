@@ -99,6 +99,8 @@ pub struct PadInput {
     /// The game is in its train-driving context (supplied by the runtime each frame): LT / RT work the
     /// throttle lever, RB the whistle, the left stick / D-pad left-right the rail switch; LT is not the pen.
     pub train: bool,
+    /// A message box is up (see [`MessageActiveFn`]).
+    pub message: bool,
     /// Raw train inputs (levels, edges are made by the mapper): RT = lever up, LT = lever down, RB = whistle.
     pub lever_up: bool,
     pub lever_down: bool,
@@ -128,6 +130,10 @@ pub struct TrainCmd {
 pub type TrainFn = Box<dyn FnMut(&mut nds::Nds, &TrainCmd)>;
 /// True while the game is in its train-driving context (supplied once per frame).
 pub type TrainActiveFn = Box<dyn Fn(&nds::Nds) -> bool>;
+
+/// True while a message / dialogue box is up and waiting for the player (supplied once per frame): hotspot focus
+/// navigation is suspended and A / B advance the box.
+pub type MessageActiveFn = Box<dyn Fn(&nds::Nds) -> bool>;
 
 /// What to feed the machine this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -369,7 +375,7 @@ impl PadMapper {
         // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
         // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
         let hud_only = self.hotspots.iter().all(crate::hotspot::is_menu_button);
-        let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only;
+        let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only && !i.message;
         if nav_active {
             self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
         } else {
@@ -430,7 +436,7 @@ impl PadMapper {
         self.arrow_dir = want;
         let menu_pos = self.menu_position();
         let mut activate = None;
-        let dialogue_keys = self.profile.dialogue_keys && self.menu_ctx && !self.forced && !nav_active && !self.moved;
+        let dialogue_keys = self.profile.dialogue_keys && (self.menu_ctx || i.message) && !self.forced && !nav_active && !self.moved;
         let started = if p_menu {
             match self.menu_hotspot().filter(|h| h.id != 0) {
                 Some(h) => {
@@ -664,6 +670,11 @@ impl Gamepad {
     pub fn set_link(&mut self, at: Option<(u8, u8)>) {
         self.mapper.set_link(at);
     }
+
+    /// A message box is up (applies to the next `poll`).
+    pub fn set_message(&mut self, up: bool) {
+        self.message = up;
+    }
 }
 
 /// Pull of a trigger above which it counts as pressed. Pads such as the 8BitDo Ultimate 2 in XInput
@@ -680,6 +691,7 @@ fn trigger(p: &gilrs::Gamepad<'_>, button: gilrs::Button, axis: gilrs::Axis) -> 
 pub struct Gamepad {
     gilrs: Option<gilrs::Gilrs>,
     mapper: PadMapper,
+    message: bool,
 }
 
 impl Gamepad {
@@ -696,7 +708,7 @@ impl Gamepad {
                 None
             }
         };
-        Gamepad { gilrs, mapper: PadMapper::new(profile) }
+        Gamepad { gilrs, mapper: PadMapper::new(profile), message: false }
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
@@ -754,6 +766,7 @@ impl Gamepad {
         }
         i.menu_screen = menu_screen;
         i.train = train;
+        i.message = self.message;
         self.mapper.frame(&i)
     }
 }
@@ -1061,6 +1074,23 @@ mod tests {
         run(&mut m, PadInput { menu_screen: true, ..Default::default() }, 20);
         let pts = click_path(&mut m, PadInput { confirm: true, ..Default::default() });
         assert!(!pts.is_empty());
+    }
+
+    #[test]
+    fn a_message_box_over_a_live_screen_suspends_focus_and_forwards_a_and_b() {
+        let mut m = PadMapper::new(PadProfile { dialogue_keys: true, ..PadProfile::default() });
+        m.set_hotspots(&menu_spots());
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        assert!(nav(&mut m, PadInput::default()).focus.is_some(), "focus navigation without a message");
+        let up = PadInput { message: true, ..Default::default() };
+        let o = nav(&mut m, PadInput { confirm: true, keys: KEY_A, ..up });
+        assert_eq!((o.focus, o.touch, o.activate), (None, None, None));
+        assert_eq!(o.keys & KEY_A, KEY_A, "A reaches the text box");
+        let o = nav(&mut m, PadInput { back: true, keys: KEY_B, ..up });
+        assert_eq!((o.touch, o.activate), (None, None));
+        assert_eq!(o.keys & KEY_B, KEY_B);
+        // The message went away: the focus is re-acquired.
+        assert!(nav(&mut m, PadInput::default()).focus.is_some());
     }
 
     #[test]

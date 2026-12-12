@@ -28,6 +28,7 @@ pub struct HeadlessOpts {
     /// Train-driving context detector and command runner (interactive `pad` command).
     pub train_active: Option<crate::gamepad::TrainActiveFn>,
     pub train: Option<crate::gamepad::TrainFn>,
+    pub message_active: Option<crate::gamepad::MessageActiveFn>,
     /// Pad profile of the game (interactive `pad` command).
     pub pad: crate::gamepad::PadProfile,
 }
@@ -224,6 +225,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         back: b,
                         menu_screen: !nds.touch_screen_is_3d(),
                         train: opts.train_active.as_ref().is_some_and(|f| f(&nds)),
+                        message: opts.message_active.as_ref().is_some_and(|f| f(&nds)),
                         lever_up: held.contains(&"rt"),
                         lever_down: held.contains(&"lt"),
                         whistle: held.contains(&"rb"),
