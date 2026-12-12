@@ -98,7 +98,7 @@ context above; `PadOutput::train: Option<TrainCmd { lever: i8, whistle: bool, sw
 - Injection (`crates/runtime/src/train_whistle.rs`, `blow(nds)`): four `Bus::entry_writes` (`until` = 8 M cycles): at the first `whistle_active(T)` entry (`0x020e7d80`, `r0 = T`) of the next logic
   frame, after that frame's `set_whistle(T, 0)`, write `T+0x33c = 8`, `T+0x338 = 1` (the state a pull leaves), and at the next cord update (`0x020da81c`, `r0 = CORD`) the cord's pull
   length `0x20` and phase 1 (the game then retracts the cord by its own animation, so the 3D cord is seen pulled and snapping back). Context check = `train::active`; returns false outside.
-  The pad's `whistle` is an edge, so one press = one short toot (about 0.5 s: 1-2 loud logic frames + release). Calling `blow` every frame holds it (cap of 150 logic frames not applied).
+  `TrainCmd.whistle` is a LEVEL (true on every frame RB is held, `PadMapper::train_cmd`; the old edge made one press = one 0.5 s toot), so `dispatch` calls `blow` every frame while RB is held: the whistle rings continuously and stops with its release tail when RB is let go. The game's own 150-logic-frame cap of a pull is deliberately not mimicked.
 - Evidence (headless, `NDS_INTERACTIVE`, snapshot of the exam after the intro; audio = RMS of (run with the whistle - the same run without), per frame, 32768 Hz stereo):
   pen pull (hold 6 frames): onset frame 14, RMS 4.5k, ~25 frame tail; `blow`: state `T+0x338/0x33c` = 1/8 at the logic frame, RMS 5.2k two frames later, tail ~30 frames; 40 frames of
   `blow` per frame: sustained RMS 6.0-7.2k for 41 frames, then the release tail. Course 9: pen strength 5 -> 3.8k, `blow` -> 5.5k. Cord pictured at frames 4..12 in `train_whistle_cord.png`
@@ -106,3 +106,22 @@ context above; `PadOutput::train: Option<TrainCmd { lever: i8, whistle: bool, sw
 - Not verified: animals reacting visibly (nothing within range in either course: the animal object memory is byte-identical after 90 frames with the pen pull and with `blow`, so the effect
   is the same as the pen's, but the reaction itself was not seen); the 0x9403 sound id may differ per train type (the same `0x212f71c` picks it from the pool call); the real pad path RB -> `blow`
   (only `blow` itself was driven, through an interactive command in a private nds-run copy); lifted (recompiled) code, where `entry_writes` fire at the same block entries by construction.
+- Whistle as a level, verified through the real pad path (game binary, `NDS_INTERACTIVE`, `pad 1 0 0 0 rb` for 120 frames then released, 240 frames): `T+0x338` non-zero on exactly the 120 held frames
+  (after the logic-frame latency) and 0 afterwards; audio difference RMS (per 4 frames) 6.0-7.8k throughout the hold, then 3.9k/1.9k/1.2k... a release tail of ~30 frames. The interactive `pad` command now records audio (`wavstart`/`wavstop`).
+
+## Camera look with the right stick (TrainLever): `train_camera::look(nds, dx, dy)` - works headless via the pad
+- The pen steers the train camera like a joystick, not a drag: camera object (vtable `0x02138c50`, exam course `0x02263e5c`, heap) is updated by
+  `0x02130670(cam, touch)` every frame the pen is down: `cam+0x66` (pitch target, s16) += `(y-96)*5`, clamped to `[cam+0x2c, cam+0x2e]` = `[0, 4000]`
+  (rest value 4000 = lowest view); `cam+0x68` (yaw target) += `-(x-128)*5` (clamp `cam+0x60 +- cam+0x30` only when `+0x30 != 0`; it is 0 here, so
+  free, s16 wrap). The shown angles `+0x62/+0x64` ease toward the targets (`0x02130908`, <= 0x800 per frame). A second contributor (`0x021305c0`) adds the
+  track's curve to `+0x68`. The pen tracker `0x22d1c4c` (dx/dy/velocity) is NOT what the camera reads.
+- **The view does not recentre after the pen is released** (verified: 320 frames unchanged), so the stick does not recentre either.
+- `train_camera::look` writes the same two targets: yaw -= dx*360, pitch -= dy*160 per frame (dx right, dy up; pen at the screen edge = 640), clamped
+  with the game's own limits. Camera address: found once by scanning 0x2200000..0x2400000 for the vtable, cached, re-verified each call.
+- Mapper: `TrainCmd::camera: (f32, f32)` (right stick, dead zone 0.2 rescaled, level per frame); in the train context the right stick no longer moves
+  the free cursor. Headless `pad N keys lx ly rs=X,Y [rt lt rb ...]` drives the right stick. Dispatched in `train.rs`.
+- Evidence (`train_camera_pad.png`, real pad path, 30 frames each): neutral; stick right (yaw -695 -> -11495, view orbits to the train's left side);
+  left x60 (yaw 10105, other side); right x30 (back at -695, centred view); up (pitch 4000 -> 0, horizon/sky); down (back to 4000, default). Lever and
+  camera at once: `rt rs=0.8,0` -> gear 3 and the yaw moves.
+- Unverified: the overworld courses (9/15) camera object (same class expected); behaviour on the real windowed pad (the `poll()` path reads
+  `RightStickX/Y` into `cursor` exactly as before, the train branch is in `PadMapper::frame`).

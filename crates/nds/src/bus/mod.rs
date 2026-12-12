@@ -85,6 +85,8 @@ pub struct EntryWrite {
     pub cpu: CpuId,
     pub pc: u32,
     pub r0: Option<u32>,
+    /// When `Some(n)`, `addr` is an offset from register `rn` at the moment the entry fires.
+    pub addr_reg: Option<usize>,
     pub addr: u32,
     pub value: u32,
     pub until: u64,
@@ -543,7 +545,8 @@ impl Bus {
     }
     #[inline]
     /// Fires the pending [`EntryWrite`]s matching `pc` / `r0` and drops the expired ones.
-    pub fn run_entry_writes(&mut self, cpu: CpuId, pc: u32, r0: u32) {
+    pub fn run_entry_writes(&mut self, cpu: CpuId, pc: u32, r: &[u32; 16]) {
+        let r0 = r[0];
         let now = self.cycles;
         let mut i = 0;
         while i < self.entry_writes.len() {
@@ -552,7 +555,8 @@ impl Bus {
                 self.entry_writes.swap_remove(i);
             } else if e.cpu as u8 == cpu as u8 && e.pc == pc && e.r0.map_or(true, |x| x == r0) {
                 self.entry_writes.swap_remove(i);
-                self.write32(cpu, e.addr, e.value);
+                let addr = e.addr.wrapping_add(e.addr_reg.map_or(0, |n| r[n & 15]));
+                self.write32(cpu, addr, e.value);
             } else {
                 i += 1;
             }

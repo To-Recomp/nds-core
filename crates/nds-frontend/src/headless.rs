@@ -214,6 +214,8 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     let i = crate::gamepad::PadInput {
                         keys: num(k) as u16 | if a { crate::input::KEY_A } else { 0 } | if b { crate::input::KEY_B } else { 0 },
                         walk: (lx.parse().unwrap_or(0.0), ly.parse().unwrap_or(0.0)),
+                        // `rs=X,Y` among the held names = right stick (y up).
+                        cursor: held.iter().find_map(|h| h.strip_prefix("rs=")).and_then(|v| v.split_once(',')).map_or((0.0, 0.0), |(x, y)| (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0))),
                         pen: held.contains(&"lt"),
                         spin: held.contains(&"lb"),
                         menu: held.contains(&"y"),
@@ -236,6 +238,11 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     }
                     nds.set_input(o.keys, o.touch);
                     nds.run_frame();
+                    abuf.clear();
+                    nds.drain_audio(&mut abuf);
+                    if opts.wav.is_some() || rec {
+                        wav_data.extend_from_slice(&abuf);
+                    }
                     frames += 1;
                     if let Some(p) = opts.hotspots.as_mut() {
                         spots = p(&mut nds);

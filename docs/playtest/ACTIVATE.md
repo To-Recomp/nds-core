@@ -8,7 +8,7 @@ gestures (the spin circle, slashes). Everything else is activated in the game's 
 - `Hotspot::id: u32` (0 = none): opaque handle the game runtime put into the hotspot it lists.
 - `nds_frontend::ActivateFn = Box<dyn FnMut(&mut Nds, u32)>` (`WindowOpts::activate`, `HeadlessOpts::activate`): called between
   frames when the pad output says `PadOutput::activate = Some(id)`. The pen is not touched (`touch = None`).
-- `Bus::entry_writes` (`nds::bus::EntryWrite {cpu, pc, r0, addr, value, until}`): one-shot guest write performed when `cpu` enters
+- `Bus::entry_writes` (`nds::bus::EntryWrite {cpu, pc, r0: Option, addr_reg: Option, addr, value, until}`): one-shot guest write performed when `cpu` enters
   `pc` with `r0 == r0` (checked once per block entry; a single `is_empty()` test when unused). It lets a runtime inject an event at the
   exact point of the guest frame where it is consumed (writes between frames are wiped by the guest's frame-start clearing). Entries
   expire after `until` (bus cycles; ~2.24 M per frame).
@@ -32,4 +32,9 @@ gestures (the spin circle, slashes). Everything else is activated in the game's 
   (key hit) / `this+0x18` (key) and the touch struct flags `touch+0x20` (bit 1 = pen released) before acting. The runtime records `(this, touch)`
   from the trace of the handler entry and injects, at `0x020b9614` (return of the update, any r0), `this+0x18 = key`, `this+0x1c = 1`,
   `touch+0x20 |= 2` (three `EntryWrite`s). No pen involved.
-- Not widgets and still pen taps (id 0): dialogue choice rows (class `0x020a248c`).
+- Dialogue / prompt choice rows: modal list + focus work (verified), direct activation is NOT finished: rows are listed without id, so A/B use the pen tap fallback. Attempted design (code kept in `activate_choice`, disabled): (class `0x020a248c(this, touch)`; id `0x40000000 | row << 24 | (this - 0x02000000)`): the provider lists the
+  rows (last one = `back`) and, while any choice list is alive, ONLY the rows (modal: keyboard keys and widgets under the prompt are dropped, so the
+  focus lands on the first row). Activation writes, as the handler is entered, `this+0x174 = row`, `touch+0x20 = 2` (pen released) and `touch+0x14 = {x, y}`
+  of the row centre, with the touch addresses relative to the handler's r1 (`EntryWrite::addr_reg`, the touch argument is a per-frame stack copy); the
+  handler then stores `this+0x172 = count - row - 1` and calls `0x020a1d8c(this, 1)` itself. (Calling that finish function directly between frames
+  froze the game: do not.)

@@ -117,8 +117,11 @@ pub enum TrainDir {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TrainCmd {
     pub lever: i8,
+    /// RB is held this frame (a level, not an edge).
     pub whistle: bool,
     pub switch: Option<TrainDir>,
+    /// Camera look from the right stick (dead zone applied, rescaled; x right, y up, -1..1 per axis), a level.
+    pub camera: (f32, f32),
 }
 
 /// Runs a [`TrainCmd`] inside the game (guest-state writes, no pen); called between frames.
@@ -197,7 +200,6 @@ pub struct PadMapper {
     arrow_cool: u32,
     /// Frames RT / LT have been held (0 = released) and whether RB / a switch direction was active.
     lever_held: [u32; 2],
-    whistle_prev: bool,
     switch_prev: Option<TrainDir>,
 }
 
@@ -250,17 +252,15 @@ impl PadMapper {
             arrow_dir: None,
             arrow_cool: 0,
             lever_held: [0; 2],
-            whistle_prev: false,
             switch_prev: None,
         }
     }
 
-    /// Train commands of this frame: lever notches (edge, then auto-repeat while held), whistle (edge),
+    /// Train commands of this frame: lever notches (edge, then auto-repeat while held), whistle (level: true every frame RB is held),
     /// switch direction (edge at `ARROW_TILT` stick tilt or D-pad left/right). `None` outside the train.
     fn train_cmd(&mut self, i: &PadInput) -> Option<TrainCmd> {
         if !i.train {
             self.lever_held = [0; 2];
-            self.whistle_prev = false;
             self.switch_prev = None;
             return None;
         }
@@ -276,8 +276,7 @@ impl PadMapper {
         let up = notch(0, i.lever_up);
         let down = notch(1, i.lever_down);
         let lever = up as i8 - down as i8;
-        let whistle = i.whistle && !self.whistle_prev;
-        self.whistle_prev = i.whistle;
+        let whistle = i.whistle;
         let dir = if i.walk.0.abs() >= ARROW_TILT && i.walk.0.abs() >= i.walk.1.abs() {
             Some(if i.walk.0 < 0.0 { TrainDir::Left } else { TrainDir::Right })
         } else {
@@ -289,7 +288,8 @@ impl PadMapper {
         };
         let switch = if dir != self.switch_prev { dir } else { None };
         self.switch_prev = dir;
-        (lever != 0 || whistle || switch.is_some()).then_some(TrainCmd { lever, whistle, switch })
+        let camera = radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m));
+        (lever != 0 || whistle || switch.is_some() || camera != (0.0, 0.0)).then_some(TrainCmd { lever, whistle, switch, camera })
     }
 
     /// Where a stroke is centred. The spin circles Link himself (the game only recognises a circle that
@@ -376,7 +376,14 @@ impl PadMapper {
             self.nav.reset();
         }
         let left_cursor = cursor_mode && !nav_active;
-        let cursor_stick = if left_cursor && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
+        // In the train context the right stick looks around (TrainCmd::camera) instead of moving the cursor.
+        let cursor_stick = if i.train {
+            (0.0, 0.0)
+        } else if left_cursor && len2(i.walk) > len2(i.cursor) {
+            i.walk
+        } else {
+            i.cursor
+        };
         let mut cursor_used = pen_in;
         if let Some((d, m)) = radial(cursor_stick, CURSOR_DEADZONE) {
             let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
@@ -1298,11 +1305,29 @@ mod tests {
     }
 
     #[test]
+    fn train_right_stick_looks_around_and_does_not_move_the_cursor() {
+        let mut m = PadMapper::default();
+        let o = m.frame(&tr(PadInput { cursor: (1.0, 0.0), ..Default::default() }));
+        assert_eq!(o.train.map(|c| c.camera), Some((1.0, 0.0)));
+        assert_eq!(o.cursor, None, "no free cursor in the train");
+        let o = m.frame(&tr(PadInput { cursor: (0.0, -1.0), ..Default::default() }));
+        assert_eq!(o.train.map(|c| c.camera), Some((0.0, -1.0)));
+        // Inside the dead zone nothing is commanded; the camera is a level (every frame while tilted).
+        assert_eq!(m.frame(&tr(PadInput { cursor: (0.1, 0.1), ..Default::default() })).train, None);
+        let half = m.frame(&tr(PadInput { cursor: (0.6, 0.0), ..Default::default() })).train.unwrap().camera;
+        assert!(half.0 > 0.4 && half.0 < 0.6 && half.1 == 0.0, "{half:?}");
+        // Outside the train the right stick is still the free cursor and no camera is commanded.
+        let o = m.frame(&PadInput { cursor: (1.0, 0.0), ..Default::default() });
+        assert_eq!(o.train, None);
+        assert!(o.cursor.is_some());
+    }
+
+    #[test]
     fn train_lever_is_edge_triggered_then_repeats_while_held() {
         let mut m = PadMapper::default();
         let up = tr(PadInput { lever_up: true, ..Default::default() });
         let fired: Vec<usize> = (0..70).filter(|_| true).map(|_| m.frame(&up).train).enumerate().filter_map(|(n, c)| c.map(|c| {
-            assert_eq!(c, TrainCmd { lever: 1, whistle: false, switch: None });
+            assert_eq!(c, TrainCmd { lever: 1, ..Default::default() });
             n
         })).collect();
         assert_eq!(fired, vec![0, 25, 37, 49, 61]);
@@ -1326,12 +1351,13 @@ mod tests {
     }
 
     #[test]
-    fn train_whistle_fires_once_per_press() {
+    fn train_whistle_is_a_level_while_rb_is_held() {
         let mut m = PadMapper::default();
         let w = tr(PadInput { whistle: true, ..Default::default() });
-        assert_eq!(m.frame(&w).train.map(|c| c.whistle), Some(true));
-        assert_eq!(run(&mut m, w, 5).train, None);
-        m.frame(&tr(PadInput::default()));
+        for _ in 0..5 {
+            assert_eq!(m.frame(&w).train.map(|c| c.whistle), Some(true));
+        }
+        assert_eq!(m.frame(&tr(PadInput::default())).train, None);
         assert_eq!(m.frame(&w).train.map(|c| c.whistle), Some(true));
     }
 
