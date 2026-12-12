@@ -17,4 +17,16 @@ PH projection (read side-effect free by `crates/runtime/src/link.rs`):
   (column per input axis, then translation), focal length +0x8c / 32; screen = (128 + f*vx/-vz, 96 - f*vy/-vz). Matches the game's own
   function 0x01ffe468 (callers: pen walk 0x020b7970 etc.) to < 1 px; the Link controller object is 0x021ba368 (+0x58 speed, +0x6a target
   angle, +0x476 facing angle: 0 down, 0x4000 right, 0x8000 up, 0xc000 left).
-ST: not done (the same mechanism is expected; `link` is None there, the spin uses the screen centre).
+
+
+## ST projection (`choo-choo-recomp/crates/runtime/src/link.rs`, found from the D-pad patch's own code)
+The patch cave (`0x02044bfc`, "tap in front of Link") and the Link controller (ov17 `0x020be42c`, call at `0x020be510`) both call the game's
+projection `0x01ffd43c(camera, &out{x,y}, &pos_vec3, clip)` (ITCM) on Link's position with y + 0x666 (head height). Everything the provider needs:
+- Link's world position: scene `[0x027e0ce0]`; player 0 = `[[scene+0x40] + 0x32c]` (DTCM vector `0x027e05cc`, three 20.12 words; `scene+0x3c` is
+  a table of 12-byte entries when non-zero, as in `0x01fff148`);
+- camera: `[ [0x027e09bc] + 0xc + 4 * [0x0204a0f0 + 0xdf4] ]`: 3x3 view matrix at +0x58 (`v_k = sum_i p_i * m[3i+k]`, 20.12), translation +0x64,
+  x scale +0x88 (0x72c5 = 7.17), y scale +0x9c (0x9904 = 9.56): screen x = 128 + 128 * sx * vx / -vz, y = 96 - 96 * sy * vy / -vz.
+- Verified against the guest function itself (`callfn 0x1ffd43c`, 5 positions in Link's house, < 1 px) and against the drawn Link in Link's house
+  (provider (129,118); feet at y ~ 123, head ~ 80) and in the Forest Temple (128,52 for a Link drawn between y 28 and 66).
+- NOT verified: that the stroke recogniser fires. The save used for the checks has no sword yet (Link does not slash with a pen drag in the
+  Forest Temple), so the swoosh test of PH (circle centre sweep) could not be run; the centre is the same quantity the game compares with.

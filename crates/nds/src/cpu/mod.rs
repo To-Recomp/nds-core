@@ -844,6 +844,9 @@ impl Cpu {
             if let Some(t) = bus.trace.as_mut() {
                 t(self.id, pcs, &self.r, self.cpsr);
             }
+            if !bus.entry_writes.is_empty() {
+                bus.run_entry_writes(self.id, pcs, self.r[0]);
+            }
             if self.r[15] != self.irq_ret_addr() {
                 if let Some(f) = bus.provider_find(self.id, pcs) {
                     let next = f(self, bus);

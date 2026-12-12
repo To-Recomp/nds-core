@@ -17,8 +17,12 @@ Harness: `NDS_INTERACTIVE=1 <game-bin> --headless 1` (set `NDS_SAVE=/tmp/x.sav`)
 
 ## ST
 - Widget update `0x02062cc0` (ARM; r0=widget): rect = four s16 {x,y,w,h} at +0x18 (hit x<=px<x+w), +0x2a enabled.
-- Keyboard keys: hit test at 0x020b8918 (key records via 0x02018240 / layout id s16 [this+0xc], index range u16 +0x12..+0x14);
-  table lookup chain (0x02019558 -> 0x0201c174 ...) not decoded: ST keyboard keys are NOT in the hotspot list.
+- Name-entry keyboard (static object, `0x020bb1ac` in the runs; update `0x020b88c8(this)`, handler `0x020b9600(this, touch)`): layout id s16
+  `this+0xc` (145 for every tab), keys `this+0x12 ..= this+0x14` (0..=48). The runtime asks the game for each key rectangle with
+  `0x02018240(out, layout, key)` (four s16 `{x, y, w, h}`; 19x19 keys on a 20 px grid: digits y 54, qwerty y 74, asdf y 94, zxcv y 114, ';' space '[' ']' y 134,
+  special keys 0 backspace, 1 caps, 2 shift, 3 space) through `Nds::debug_call9` (cached per layout) and lists them as hotspots; see ACTIVATE.md for the press.
+- Dialogue choice rows (`0x020a248c`): press on row i sets `this+0x174 = i`, release over the same row sets `this+0x172 = count - i - 1` and calls
+  `0x020a1d8c(this, 1)`; still pen taps (id 0).
 
 ## Visibility
 Enabled widgets are not always drawn (empty slot of the PH menu bar, the unused rows of a choice list, a hidden

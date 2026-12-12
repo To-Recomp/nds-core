@@ -34,6 +34,8 @@ pub struct WindowOpts {
     pub hotspots: Option<HotspotProvider>,
     /// Link's position on the touch screen (the spin attack circles him); called once per frame.
     pub link: Option<crate::LinkProvider>,
+    /// Activates a hotspot by its id inside the game (no pen); called between frames.
+    pub activate: Option<crate::ActivateFn>,
 }
 
 impl Default for WindowOpts {
@@ -48,6 +50,7 @@ impl Default for WindowOpts {
             pad: PadProfile::default(),
             hotspots: None,
             link: None,
+            activate: None,
         }
     }
 }
@@ -111,12 +114,15 @@ impl App {
         let pad = if self.focused { pad } else { PadOutput::default() };
         self.pad_cursor = pad.cursor;
         self.focus = pad.focus;
+        if let (Some(id), Some(f)) = (pad.activate, self.opts.activate.as_mut()) {
+            f(&mut self.nds, id);
+        }
         let t = self.touch().or(pad.touch);
         self.nds.set_input(self.keys | pad.keys, t);
         self.nds.set_mic_blow(pad.blow);
         self.nds.run_frame();
         if let Some(p) = self.opts.hotspots.as_mut() {
-            let spots = p(&self.nds);
+            let spots = p(&mut self.nds);
             self.pad.set_hotspots(&spots);
         }
         if let Some(p) = self.opts.link.as_mut() {

@@ -64,11 +64,13 @@ pub struct PadProfile {
     pub walk_keys: bool,
     /// Detect the push/pull block arrow buttons (OBJ clusters, see arrows.rs) and tap them with the left stick.
     pub block_arrows: bool,
+    /// The DS A / B keys advance dialogue boxes (the pad forwards them instead of tapping the text box).
+    pub dialogue_keys: bool,
 }
 
 impl Default for PadProfile {
     fn default() -> Self {
-        PadProfile { menu: (10, 184), walk_keys: false, block_arrows: false }
+        PadProfile { menu: (10, 184), walk_keys: false, block_arrows: false, dialogue_keys: false }
     }
 }
 
@@ -103,6 +105,8 @@ pub struct PadOutput {
     pub cursor: Option<(u8, u8)>,
     /// Menu focus (the hotspot A will click) to outline on the touch screen, when navigating by focus.
     pub focus: Option<Hotspot>,
+    /// Hotspot id to activate inside the game this frame (no pen involved), see `ActivateFn`.
+    pub activate: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,13 +232,27 @@ impl PadMapper {
     /// Point of gesture `g` at frame `k` around `c`.
     fn gesture_point(&self, g: Gesture, k: u32, c: (f32, f32)) -> (u8, u8) {
         match g {
-            Gesture::Menu => self.profile.menu,
-            Gesture::Click => px(c.0, c.1),
+            Gesture::Menu | Gesture::Click => px(c.0, c.1),
             Gesture::Spin => {
                 let a = std::f32::consts::TAU * SPIN_TURNS * k as f32 / SPIN_FRAMES as f32;
                 px(c.0 + SPIN_RADIUS * a.sin(), c.1 - SPIN_RADIUS * a.cos())
             }
         }
+    }
+
+    /// Where the Menu button is: the centre of the HUD Menu hotspot the game lists (its side follows the
+    /// handedness setting), else the profile's fixed position.
+    fn menu_position(&self) -> (f32, f32) {
+        match self.menu_hotspot() {
+            Some(h) => (h.center().0 as f32, h.center().1 as f32),
+            None => (self.profile.menu.0 as f32, self.profile.menu.1 as f32),
+        }
+    }
+
+    fn menu_hotspot(&self) -> Option<Hotspot> {
+        // The HUD Menu button, or (menu bar open) the corner toggle flagged as back.
+        let spot = |f: fn(&Hotspot) -> bool| self.hotspots.iter().find(|h| f(h)).copied();
+        spot(crate::hotspot::is_menu_button).or_else(|| spot(|h| h.back && crate::hotspot::is_menu_corner_button(h)))
     }
 
     pub fn frame(&mut self, i: &PadInput) -> PadOutput {
@@ -270,8 +288,7 @@ impl PadMapper {
         }
         // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
         // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
-        let (mx, my) = self.profile.menu;
-        let hud_only = self.hotspots.iter().all(|h| h.contains(mx, my));
+        let hud_only = self.hotspots.iter().all(crate::hotspot::is_menu_button);
         let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only;
         if nav_active {
             self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
@@ -324,8 +341,21 @@ impl PadMapper {
             }
         }
         self.arrow_dir = want;
+        let menu_pos = self.menu_position();
+        let mut activate = None;
+        let dialogue_keys = self.profile.dialogue_keys && self.menu_ctx && !self.forced && !nav_active && !self.moved;
         let started = if p_menu {
-            Some(Gesture::Menu)
+            match self.menu_hotspot().filter(|h| h.id != 0) {
+                Some(h) => {
+                    activate = Some(h.id);
+                    self.cursor = menu_pos;
+                    None
+                }
+                None => {
+                    click_at = Some(menu_pos);
+                    Some(Gesture::Menu)
+                }
+            }
         } else if nav_active {
             let target = if p_confirm {
                 self.nav.focused()
@@ -334,15 +364,25 @@ impl PadMapper {
             } else {
                 None
             };
-            click_at = target.map(|h| (h.center().0 as f32, h.center().1 as f32));
-            click_at.map(|_| Gesture::Click)
+            match target {
+                Some(h) if h.id != 0 => {
+                    activate = Some(h.id);
+                    self.cursor = (h.center().0 as f32, h.center().1 as f32);
+                    None
+                }
+                _ => {
+                    click_at = target.map(|h| (h.center().0 as f32, h.center().1 as f32));
+                    click_at.map(|_| Gesture::Click)
+                }
+            }
         } else if self.menu_ctx {
-            // A dialogue box (or a screen without known buttons): A taps the text box, or the cursor once
-            // the player has moved it.
-            if p_confirm && !self.moved {
+            // A dialogue box (or a screen without known buttons): the game's own A / B keys advance it
+            // when the profile says so, else A taps the text box, or the cursor once the player has
+            // moved it.
+            if p_confirm && !self.moved && !dialogue_keys {
                 click_at = Some(DIALOGUE_TAP);
             }
-            p_confirm.then_some(Gesture::Click)
+            (p_confirm && !dialogue_keys).then_some(Gesture::Click)
         } else if p_spin {
             Some(Gesture::Spin)
         } else if let Some(c) = arrow_tap {
@@ -360,7 +400,7 @@ impl PadMapper {
             }
             if g == Gesture::Menu {
                 // Leave the cursor on the Menu button so a menu that opens can be navigated.
-                self.cursor = (self.profile.menu.0 as f32, self.profile.menu.1 as f32);
+                self.cursor = menu_pos;
                 if !nav_active {
                     self.visible = CURSOR_VISIBLE_FRAMES;
                 }
@@ -426,6 +466,8 @@ impl PadMapper {
         PadOutput {
             keys: (if nav_active {
                 i.keys & !nav_keys
+            } else if dialogue_keys {
+                i.keys
             } else if self.menu_ctx && !self.forced {
                 // A taps the text box / cursor itself: the DS A key as well would advance twice.
                 i.keys & !KEY_A
@@ -436,6 +478,7 @@ impl PadMapper {
             blow: i.blow,
             cursor: (self.visible > 0).then(|| px(self.cursor.0, self.cursor.1)),
             focus: if nav_active { self.nav.focused() } else { None },
+            activate,
         }
     }
 }
@@ -864,6 +907,78 @@ mod tests {
         assert!(pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)), "{pts:?}");
         let o = run(&mut m, PadInput::default(), 1);
         assert_eq!(o.cursor, Some((225, 182)));
+    }
+
+    #[test]
+    fn menu_button_follows_the_listed_hud_hotspot_on_either_side() {
+        for spot in [Hotspot::new(0, 168, 56, 191), Hotspot::new(199, 168, 255, 191)] {
+            let mut m = PadMapper::new(PadProfile { menu: (225, 182), ..PadProfile::default() });
+            m.set_hotspots(&[spot]);
+            let want = spot.center();
+            let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
+            assert!(pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == want), "{pts:?} vs {want:?}");
+            assert_eq!(run(&mut m, PadInput::default(), 1).cursor, Some((want.0, want.1)));
+        }
+    }
+
+    #[test]
+    fn a_advances_a_dialogue_when_the_menu_button_is_on_the_right() {
+        let mut m = PadMapper::new(PadProfile { menu: (10, 184), ..PadProfile::default() });
+        m.set_hotspots(&[Hotspot::new(199, 168, 255, 191)]);
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        assert_eq!(nav(&mut m, PadInput::default()).focus, None);
+        let mut pts: Vec<_> = nav(&mut m, PadInput { confirm: true, ..Default::default() }).touch.into_iter().collect();
+        for _ in 0..20 {
+            pts.extend(nav(&mut m, PadInput::default()).touch);
+        }
+        assert!(!pts.is_empty() && pts.iter().all(|&p| p == (128, 150)), "{pts:?}");
+    }
+
+    #[test]
+    fn y_activates_the_menu_hotspot_directly_without_the_pen() {
+        let mut m = PadMapper::default();
+        m.set_hotspots(&[Hotspot::new(0, 168, 56, 191).with_id(7)]);
+        let o = m.frame(&PadInput { menu: true, ..Default::default() });
+        assert_eq!(o.activate, Some(7));
+        let mut pts: Vec<_> = o.touch.into_iter().collect();
+        for _ in 0..30 {
+            let o = m.frame(&PadInput::default());
+            assert_eq!(o.activate, None, "edge triggered");
+            pts.extend(o.touch);
+        }
+        assert!(pts.is_empty(), "the pen stays up: {pts:?}");
+    }
+
+    #[test]
+    fn a_and_b_activate_the_focused_and_the_back_hotspot_by_id_else_tap() {
+        let mut spots = menu_spots();
+        spots[0] = spots[0].with_id(11);
+        spots[3] = spots[3].with_id(12);
+        let mut m = PadMapper::default();
+        m.set_hotspots(&spots);
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        let o = nav(&mut m, PadInput { confirm: true, ..Default::default() });
+        assert_eq!((o.activate, o.touch), (Some(11), None));
+        nav(&mut m, PadInput::default());
+        let o = nav(&mut m, PadInput { back: true, ..Default::default() });
+        assert_eq!((o.activate, o.touch), (Some(12), None));
+        // The hotspot without an id still gets the pen tap.
+        nav(&mut m, PadInput::default());
+        nav(&mut m, PadInput { walk: (0.0, -1.0), ..Default::default() });
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, 20);
+        let pts = click_path(&mut m, PadInput { confirm: true, ..Default::default() });
+        assert!(!pts.is_empty());
+    }
+
+    #[test]
+    fn dialogue_keys_forward_a_and_b_instead_of_tapping_the_text_box() {
+        let mut m = PadMapper::new(PadProfile { dialogue_keys: true, ..PadProfile::default() });
+        m.set_hotspots(&[Hotspot::new(200, 168, 255, 191).with_id(5)]);
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        let o = nav(&mut m, PadInput { confirm: true, keys: KEY_A | KEY_B, ..Default::default() });
+        assert_eq!(o.keys & (KEY_A | KEY_B), KEY_A | KEY_B);
+        assert_eq!((o.touch, o.activate), (None, None));
+        assert!(run(&mut m, PadInput { menu_screen: true, ..Default::default() }, 20).touch.is_none());
     }
 
     #[test]

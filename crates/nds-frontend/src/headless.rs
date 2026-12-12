@@ -23,6 +23,8 @@ pub struct HeadlessOpts {
     pub hotspots: Option<crate::hotspot::HotspotProvider>,
     /// Link's screen position (interactive `pad` / `link` commands).
     pub link: Option<crate::link::LinkProvider>,
+    /// Direct activation of hotspots by id (interactive `pad` command).
+    pub activate: Option<crate::hotspot::ActivateFn>,
     /// Pad profile of the game (interactive `pad` command).
     pub pad: crate::gamepad::PadProfile,
 }
@@ -187,7 +189,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     frames += 1;
                     t3d_log.frame(frames, &nds);
                     if let Some(p) = opts.hotspots.as_mut() {
-                        spots = p(&nds);
+                        spots = p(&mut nds);
                     }
                     if let Some(p) = opts.link.as_mut() {
                         link_at = p(&nds);
@@ -204,6 +206,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 let (a, b) = (held.contains(&"a"), held.contains(&"b"));
                 let mut out = String::new();
                 pad.set_link(link_at);
+                pad.set_hotspots(&spots);
                 for _ in 0..num(n) {
                     let i = crate::gamepad::PadInput {
                         keys: num(k) as u16 | if a { crate::input::KEY_A } else { 0 } | if b { crate::input::KEY_B } else { 0 },
@@ -218,11 +221,14 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         ..Default::default()
                     };
                     let o = pad.frame(&i);
+                    if let (Some(id), Some(f)) = (o.activate, opts.activate.as_mut()) {
+                        f(&mut nds, id);
+                    }
                     nds.set_input(o.keys, o.touch);
                     nds.run_frame();
                     frames += 1;
                     if let Some(p) = opts.hotspots.as_mut() {
-                        spots = p(&nds);
+                        spots = p(&mut nds);
                         pad.set_hotspots(&spots);
                     }
                     if let Some(p) = opts.link.as_mut() {
@@ -233,7 +239,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         arrows = crate::arrows::detect(&nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400), link_at);
                         pad.set_arrows(&arrows);
                     }
-                    out = format!("focus={:?} touch={:?} keys={:#x}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys);
+                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate);
                 }
                 println!("ok frame {frames} {out}");
             }
@@ -242,7 +248,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             ["hotspots"] => {
                 let l: Vec<String> = spots
                     .iter()
-                    .map(|h| format!("{},{},{},{}{}", h.x0, h.y0, h.x1, h.y1, if h.back { ",back" } else { "" }))
+                    .map(|h| format!("{},{},{},{}{}{}", h.x0, h.y0, h.x1, h.y1, if h.back { ",back" } else { "" }, if h.id != 0 { format!(",id={:x}", h.id) } else { String::new() }))
                     .collect();
                 println!("{}", l.join(" "));
             }

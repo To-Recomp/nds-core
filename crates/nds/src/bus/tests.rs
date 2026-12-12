@@ -644,3 +644,20 @@ fn touch_screen_3d_ends_under_a_big_sprite_overlay() {
     }
     assert!(b.touch_screen_is_3d());
 }
+
+#[test]
+fn entry_writes_fire_once_at_the_matching_entry_and_expire() {
+    let mut b = bus();
+    let e = |pc, r0, addr, until| EntryWrite { cpu: A9, pc, r0: Some(r0), addr, value: 0xabcd, until };
+    b.cycles = 100;
+    b.entry_writes = vec![e(0x0200_1000, 7, 0x0200_0100, 1000), e(0x0200_1000, 8, 0x0200_0104, 50)];
+    b.run_entry_writes(A9, 0x0200_2000, 7);
+    assert_eq!(b.read32(A9, 0x0200_0100), 0, "other pc");
+    b.run_entry_writes(A9, 0x0200_1000, 9);
+    assert_eq!(b.read32(A9, 0x0200_0100), 0, "other r0");
+    b.run_entry_writes(A9, 0x0200_1000, 7);
+    assert_eq!(b.read32(A9, 0x0200_0100), 0xabcd);
+    b.run_entry_writes(A9, 0x0200_1000, 8);
+    assert_eq!(b.read32(A9, 0x0200_0104), 0, "expired entries never fire");
+    assert!(b.entry_writes.is_empty());
+}

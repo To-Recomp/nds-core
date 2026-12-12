@@ -16,7 +16,7 @@ pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
 pub use gamepad::PadProfile;
-pub use hotspot::{Hotspot, HotspotProvider};
+pub use hotspot::{ActivateFn, Hotspot, HotspotProvider};
 pub use link::LinkProvider;
 pub use windowed::{run_windowed, WindowOpts};
 

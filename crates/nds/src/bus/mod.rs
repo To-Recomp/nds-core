@@ -76,6 +76,20 @@ impl DispFifo {
     }
 }
 
+/// A one-shot guest memory write performed when `cpu` enters `pc` (block entry) with `r0 == r0` (any r0 when
+/// `None`), used by game
+/// runtimes to inject an event (a UI activation) at the exact point of the guest's frame where it is
+/// consumed, instead of between frames. Dropped after firing or once `bus.cycles > until`.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryWrite {
+    pub cpu: CpuId,
+    pub pc: u32,
+    pub r0: Option<u32>,
+    pub addr: u32,
+    pub value: u32,
+    pub until: u64,
+}
+
 /// One logged write of a watched range.
 #[derive(Clone, Copy, Debug)]
 pub struct WatchHit {
@@ -105,6 +119,8 @@ pub struct Bus {
     pub cycles: u64,
     /// Debug hook for the lifter verifier: called at every block boundary when Some.
     pub trace: Option<Box<dyn FnMut(CpuId, u32, &[u32; 16], u32)>>,
+    /// Pending one-shot writes at a code entry (empty = one `is_empty` check per block).
+    pub entry_writes: Vec<EntryWrite>,
     /// Debug write watchpoint (harness `watch` command); None = off (one branch per write).
     pub watch: Option<Box<Watch>>,
     /// Debug read watchpoint (harness `rwatch`): logs (cpu, pc, lr, addr) of ARM data loads in the range.
@@ -241,6 +257,7 @@ impl Bus {
         Bus {
             cycles: 0,
             trace: None,
+            entry_writes: Vec::new(),
             watch: None,
             rwatch: None,
             main: vec![0; 0x40_0000],
@@ -525,6 +542,23 @@ impl Bus {
         self.write_sz(cpu, addr & !1, v as u32, 2, true)
     }
     #[inline]
+    /// Fires the pending [`EntryWrite`]s matching `pc` / `r0` and drops the expired ones.
+    pub fn run_entry_writes(&mut self, cpu: CpuId, pc: u32, r0: u32) {
+        let now = self.cycles;
+        let mut i = 0;
+        while i < self.entry_writes.len() {
+            let e = self.entry_writes[i];
+            if now > e.until {
+                self.entry_writes.swap_remove(i);
+            } else if e.cpu as u8 == cpu as u8 && e.pc == pc && e.r0.map_or(true, |x| x == r0) {
+                self.entry_writes.swap_remove(i);
+                self.write32(cpu, e.addr, e.value);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
     pub fn write32(&mut self, cpu: CpuId, addr: u32, v: u32) {
         self.write_sz(cpu, addr & !3, v, 4, true)
     }

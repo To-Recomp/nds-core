@@ -11,11 +11,23 @@ pub struct Hotspot {
     pub y1: u8,
     /// The "back" / "cancel" button of the screen (what B presses).
     pub back: bool,
+    /// Opaque handle the game runtime can act on directly ([`ActivateFn`]); 0 = none (the pad then taps
+    /// the rectangle with the pen).
+    pub id: u32,
 }
+
+/// Activates the UI element `id` of a [`Hotspot`] inside the game (the runtime writes the state a tap
+/// would have produced), so the pad never has to touch the screen for it. Called between frames.
+pub type ActivateFn = Box<dyn FnMut(&mut nds::Nds, u32)>;
 
 impl Hotspot {
     pub fn new(x0: u8, y0: u8, x1: u8, y1: u8) -> Hotspot {
-        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false }
+        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false, id: 0 }
+    }
+
+    pub fn with_id(mut self, id: u32) -> Hotspot {
+        self.id = id;
+        self
     }
 
     /// Centre in pixels (the point a pad click presses).
@@ -44,12 +56,30 @@ pub fn mark_back_corner(spots: &mut [Hotspot]) {
         .map(|(i, _)| i);
     if let Some(i) = best {
         spots[i].back = true;
+    } else if spots.len() > 1 {
+        // A menu bar slid over the HUD (ST): its own Menu button (a bit narrower than the HUD one) closes it.
+        if let Some(h) = spots.iter_mut().find(|h| is_menu_corner_button(h)) {
+            h.back = true;
+        }
     }
+}
+
+/// The in-game HUD Menu button: a small button (36..=70 wide, <= 34 high) on the bottom edge of the touch
+/// screen touching the left or the right screen edge (the games mirror it with the handedness setting).
+pub fn is_menu_button(h: &Hotspot) -> bool {
+    h.x1 as u32 - h.x0 as u32 >= 35 && is_menu_corner_button(h)
+}
+
+/// A 28..=70 wide, <= 34 high button in a bottom corner: the HUD Menu button or, while the ST menu bar is open,
+/// the toggle that closes it.
+pub fn is_menu_corner_button(h: &Hotspot) -> bool {
+    let (w, ht) = (h.x1 as u32 - h.x0 as u32 + 1, h.y1 as u32 - h.y0 as u32 + 1);
+    (28..=70).contains(&w) && ht <= 34 && h.y1 >= 188 && (h.x0 <= 2 || h.x1 >= 253)
 }
 
 /// Supplies the hotspots of the screen currently shown. Called once per emulated frame, after
 /// `run_frame`, so a provider may keep per-frame state (e.g. which widgets were updated lately).
-pub type HotspotProvider = Box<dyn FnMut(&nds::Nds) -> Vec<Hotspot>>;
+pub type HotspotProvider = Box<dyn FnMut(&mut nds::Nds) -> Vec<Hotspot>>;
 
 fn rgb(p: u32) -> [i32; 3] {
     [((p >> 16) & 255) as i32, ((p >> 8) & 255) as i32, (p & 255) as i32]
@@ -168,6 +198,16 @@ mod tests {
     }
 
     #[test]
+    fn an_open_st_menu_bar_is_closed_by_its_corner_toggle() {
+        let mut v = vec![Hotspot::new(9, 162, 48, 186), Hotspot::new(224, 164, 253, 190), Hotspot::new(199, 103, 254, 128)];
+        mark_back_corner(&mut v);
+        assert_eq!(v.iter().map(|h| h.back).collect::<Vec<_>>(), [false, true, false]);
+        let mut hud = vec![Hotspot::new(201, 167, 253, 191)];
+        mark_back_corner(&mut hud);
+        assert!(!hud[0].back, "the plain HUD has nothing to go back from");
+    }
+
+    #[test]
     fn empty_and_white_regions_are_detected() {
         let mut fb = vec![0x0030_9040u32; 256 * 384];
         let at = |x: usize, y: usize| (192 + y) * 256 + x;
@@ -188,5 +228,15 @@ mod tests {
         let h = Hotspot::new(10, 20, 20, 40);
         assert_eq!(h.center(), (15, 30));
         assert!(h.contains(10, 20) && h.contains(20, 40) && !h.contains(21, 40));
+    }
+
+    #[test]
+    fn the_menu_button_is_a_small_edge_button_at_the_bottom_on_either_side() {
+        assert!(is_menu_button(&Hotspot::new(0, 165, 56, 191)), "PH, left-handed layout");
+        assert!(is_menu_button(&Hotspot::new(200, 168, 255, 191)), "mirrored");
+        assert!(!is_menu_button(&Hotspot::new(0, 162, 18, 191)), "back arrow");
+        assert!(!is_menu_button(&Hotspot::new(100, 165, 156, 191)), "not at an edge");
+        assert!(!is_menu_button(&Hotspot::new(0, 100, 56, 126)), "not at the bottom");
+        assert!(!is_menu_button(&Hotspot::new(0, 120, 255, 191)), "too big");
     }
 }
