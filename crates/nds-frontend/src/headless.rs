@@ -25,6 +25,9 @@ pub struct HeadlessOpts {
     pub link: Option<crate::link::LinkProvider>,
     /// Direct activation of hotspots by id (interactive `pad` command).
     pub activate: Option<crate::hotspot::ActivateFn>,
+    /// Train-driving context detector and command runner (interactive `pad` command).
+    pub train_active: Option<crate::gamepad::TrainActiveFn>,
+    pub train: Option<crate::gamepad::TrainFn>,
     /// Pad profile of the game (interactive `pad` command).
     pub pad: crate::gamepad::PadProfile,
 }
@@ -199,7 +202,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             }
             ["pad", n, k, lx, ly, held @ ..] => {
                 // Drive the real pad mapper: N frames with DS keys K, left stick (LX, LY; y up) and held
-                // buttons from `a` `b` `y` `lb` `lt` `r3` (same layout as the real pad: LB = spin, LT = pen at
+                // buttons from `a` `b` `y` `lb` `lt` `rt` `rb` `r3` (same layout as the real pad: LB = spin, LT = pen at
                 // the cursor, A = confirm + DS A key, B = back + DS B key, Y = Menu, R3 = cursor
                 // mode); the game's hotspots feed the focus navigation. Gestures are edge-triggered
                 // (held = one gesture), like on the real pad.
@@ -218,11 +221,18 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         confirm: a,
                         back: b,
                         menu_screen: !nds.touch_screen_is_3d(),
+                        train: opts.train_active.as_ref().is_some_and(|f| f(&nds)),
+                        lever_up: held.contains(&"rt"),
+                        lever_down: held.contains(&"lt"),
+                        whistle: held.contains(&"rb"),
                         ..Default::default()
                     };
                     let o = pad.frame(&i);
                     if let (Some(id), Some(f)) = (o.activate, opts.activate.as_mut()) {
                         f(&mut nds, id);
+                    }
+                    if let (Some(cmd), Some(f)) = (o.train.as_ref(), opts.train.as_mut()) {
+                        f(&mut nds, cmd);
                     }
                     nds.set_input(o.keys, o.touch);
                     nds.run_frame();
@@ -239,7 +249,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         arrows = crate::arrows::detect(&nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400), link_at);
                         pad.set_arrows(&arrows);
                     }
-                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate);
+                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?} train={:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate, o.train);
                 }
                 println!("ok frame {frames} {out}");
             }

@@ -15,7 +15,7 @@ pub mod save;
 pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
-pub use gamepad::PadProfile;
+pub use gamepad::{PadProfile, TrainActiveFn, TrainCmd, TrainDir, TrainFn};
 pub use hotspot::{ActivateFn, Hotspot, HotspotProvider};
 pub use link::LinkProvider;
 pub use windowed::{run_windowed, WindowOpts};

@@ -51,6 +51,9 @@ const CENTER: (f32, f32) = (128.0, 96.0);
 /// Where A taps in a dialogue box: inside the text box of both games (PH y 130..190, ST y 111..172).
 /// Stick tilt that selects a block arrow, hysteresis between axes, frames between repeated taps while held.
 const ARROW_TILT: f32 = 0.6;
+/// Lever auto-repeat while RT / LT is held: first repeat after this many frames, then every `EVERY`.
+const LEVER_REPEAT_DELAY: u32 = 25;
+const LEVER_REPEAT_EVERY: u32 = 12;
 const ARROW_HYSTERESIS: f32 = 1.25;
 const ARROW_RETAP_FRAMES: u32 = 30;
 const DIALOGUE_TAP: (f32, f32) = (128.0, 150.0);
@@ -93,7 +96,35 @@ pub struct PadInput {
     pub back: bool,
     /// The touch screen does not show the 3D world (menus, file select, ...).
     pub menu_screen: bool,
+    /// The game is in its train-driving context (supplied by the runtime each frame): LT / RT work the
+    /// throttle lever, RB the whistle, the left stick / D-pad left-right the rail switch; LT is not the pen.
+    pub train: bool,
+    /// Raw train inputs (levels, edges are made by the mapper): RT = lever up, LT = lever down, RB = whistle.
+    pub lever_up: bool,
+    pub lever_down: bool,
+    pub whistle: bool,
 }
+
+/// Rail-switch direction chosen with the pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrainDir {
+    Left,
+    Right,
+}
+
+/// One frame's train commands (game-agnostic): lever notch (+1 up / accelerate, -1 down / brake),
+/// whistle, rail-switch direction. Only produced in the train context.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrainCmd {
+    pub lever: i8,
+    pub whistle: bool,
+    pub switch: Option<TrainDir>,
+}
+
+/// Runs a [`TrainCmd`] inside the game (guest-state writes, no pen); called between frames.
+pub type TrainFn = Box<dyn FnMut(&mut nds::Nds, &TrainCmd)>;
+/// True while the game is in its train-driving context (supplied once per frame).
+pub type TrainActiveFn = Box<dyn Fn(&nds::Nds) -> bool>;
 
 /// What to feed the machine this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -107,6 +138,8 @@ pub struct PadOutput {
     pub focus: Option<Hotspot>,
     /// Hotspot id to activate inside the game this frame (no pen involved), see `ActivateFn`.
     pub activate: Option<u32>,
+    /// Train command to run inside the game this frame (train context only), see `TrainFn`.
+    pub train: Option<TrainCmd>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +195,10 @@ pub struct PadMapper {
     arrows: Vec<Arrow>,
     arrow_dir: Option<ArrowDir>,
     arrow_cool: u32,
+    /// Frames RT / LT have been held (0 = released) and whether RB / a switch direction was active.
+    lever_held: [u32; 2],
+    whistle_prev: bool,
+    switch_prev: Option<TrainDir>,
 }
 
 impl Default for PadMapper {
@@ -212,7 +249,47 @@ impl PadMapper {
             arrows: Vec::new(),
             arrow_dir: None,
             arrow_cool: 0,
+            lever_held: [0; 2],
+            whistle_prev: false,
+            switch_prev: None,
         }
+    }
+
+    /// Train commands of this frame: lever notches (edge, then auto-repeat while held), whistle (edge),
+    /// switch direction (edge at `ARROW_TILT` stick tilt or D-pad left/right). `None` outside the train.
+    fn train_cmd(&mut self, i: &PadInput) -> Option<TrainCmd> {
+        if !i.train {
+            self.lever_held = [0; 2];
+            self.whistle_prev = false;
+            self.switch_prev = None;
+            return None;
+        }
+        let mut notch = |n: usize, down: bool| -> bool {
+            if !down {
+                self.lever_held[n] = 0;
+                return false;
+            }
+            self.lever_held[n] += 1;
+            let h = self.lever_held[n];
+            h == 1 || (h > LEVER_REPEAT_DELAY && (h - LEVER_REPEAT_DELAY - 1) % LEVER_REPEAT_EVERY == 0)
+        };
+        let up = notch(0, i.lever_up);
+        let down = notch(1, i.lever_down);
+        let lever = up as i8 - down as i8;
+        let whistle = i.whistle && !self.whistle_prev;
+        self.whistle_prev = i.whistle;
+        let dir = if i.walk.0.abs() >= ARROW_TILT && i.walk.0.abs() >= i.walk.1.abs() {
+            Some(if i.walk.0 < 0.0 { TrainDir::Left } else { TrainDir::Right })
+        } else {
+            match dpad_dir(i.keys) {
+                Some(Dir::Left) => Some(TrainDir::Left),
+                Some(Dir::Right) => Some(TrainDir::Right),
+                _ => None,
+            }
+        };
+        let switch = if dir != self.switch_prev { dir } else { None };
+        self.switch_prev = dir;
+        (lever != 0 || whistle || switch.is_some()).then_some(TrainCmd { lever, whistle, switch })
     }
 
     /// Where a stroke is centred. The spin circles Link himself (the game only recognises a circle that
@@ -260,6 +337,9 @@ impl PadMapper {
         let pressed = |n: usize| now[n] && !self.prev[n];
         let (p_spin, p_menu, p_toggle, p_confirm, p_back) = (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4));
         self.prev = now;
+        let train = self.train_cmd(i);
+        // In the train context LT is the lever, not the pen.
+        let pen_in = i.pen && !i.train;
 
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
         if i.menu_screen != self.menu_ctx {
@@ -281,7 +361,7 @@ impl PadMapper {
         let cursor_mode = self.forced || self.menu_ctx;
         // The walk stick presses the D-pad keys on the D-pad patched dumps (not while it drives a cursor).
         let mut walk_keys = 0u16;
-        if !cursor_mode && self.profile.walk_keys {
+        if !cursor_mode && !i.train && self.profile.walk_keys {
             if let Some((d, _)) = radial(i.walk, WALK_DEADZONE) {
                 walk_keys = dir_keys(quantise8((d.0, -d.1)));
             }
@@ -297,7 +377,7 @@ impl PadMapper {
         }
         let left_cursor = cursor_mode && !nav_active;
         let cursor_stick = if left_cursor && len2(i.walk) > len2(i.cursor) { i.walk } else { i.cursor };
-        let mut cursor_used = i.pen;
+        let mut cursor_used = pen_in;
         if let Some((d, m)) = radial(cursor_stick, CURSOR_DEADZONE) {
             let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
             self.cursor.0 = (self.cursor.0 + d.0 * s).clamp(0.0, 255.0);
@@ -423,7 +503,7 @@ impl PadMapper {
 
         let (mut target, src) = if gesture_pt.is_some() {
             (gesture_pt, 1)
-        } else if i.pen {
+        } else if pen_in {
             (Some(px(self.cursor.0, self.cursor.1)), 2)
         } else {
             (None, 0)
@@ -479,6 +559,7 @@ impl PadMapper {
             cursor: (self.visible > 0).then(|| px(self.cursor.0, self.cursor.1)),
             focus: if nav_active { self.nav.focused() } else { None },
             activate,
+            train,
         }
     }
 }
@@ -612,7 +693,7 @@ impl Gamepad {
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
-    pub fn poll(&mut self, menu_screen: bool) -> PadOutput {
+    pub fn poll(&mut self, menu_screen: bool, train: bool) -> PadOutput {
         use gilrs::{Axis, Button, EventType};
         let Some(g) = self.gilrs.as_mut() else { return PadOutput::default() };
         while let Some(ev) = g.next_event() {
@@ -652,7 +733,11 @@ impl Gamepad {
             // Combat on the shoulders, the stylus on LT (left index while the right thumb moves the
             // cursor), X = microphone, Y = Menu, A/B = the game's A/B (interact, roll) and, in a menu,
             // confirm / back. R3 toggles cursor mode.
-            i.pen |= trigger(&p, Button::LeftTrigger2, Axis::LeftZ);
+            let lt = trigger(&p, Button::LeftTrigger2, Axis::LeftZ);
+            i.pen |= lt;
+            i.lever_down |= lt;
+            i.lever_up |= trigger(&p, Button::RightTrigger2, Axis::RightZ);
+            i.whistle |= p.is_pressed(Button::RightTrigger);
             i.blow |= p.is_pressed(Button::West);
             i.spin |= p.is_pressed(Button::LeftTrigger);
             i.menu |= p.is_pressed(Button::North);
@@ -661,6 +746,7 @@ impl Gamepad {
             i.toggle |= p.is_pressed(Button::RightThumb);
         }
         i.menu_screen = menu_screen;
+        i.train = train;
         self.mapper.frame(&i)
     }
 }
@@ -1205,5 +1291,76 @@ mod tests {
         m.frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
         assert_eq!(m.arrow_stick_dir(&PadInput { walk: (0.7, 0.8), ..Default::default() }), Some(ArrowDir::Right));
         assert_eq!(m.arrow_stick_dir(&PadInput { walk: (0.3, 0.95), ..Default::default() }), Some(ArrowDir::Up));
+    }
+
+    fn tr(i: PadInput) -> PadInput {
+        PadInput { train: true, ..i }
+    }
+
+    #[test]
+    fn train_lever_is_edge_triggered_then_repeats_while_held() {
+        let mut m = PadMapper::default();
+        let up = tr(PadInput { lever_up: true, ..Default::default() });
+        let fired: Vec<usize> = (0..70).filter(|_| true).map(|_| m.frame(&up).train).enumerate().filter_map(|(n, c)| c.map(|c| {
+            assert_eq!(c, TrainCmd { lever: 1, whistle: false, switch: None });
+            n
+        })).collect();
+        assert_eq!(fired, vec![0, 25, 37, 49, 61]);
+        assert_eq!(m.frame(&tr(PadInput::default())).train, None);
+        assert_eq!(m.frame(&up).train.map(|c| c.lever), Some(1));
+    }
+
+    #[test]
+    fn train_lt_lowers_the_lever_and_is_not_the_pen() {
+        let mut m = PadMapper::default();
+        let o = m.frame(&tr(PadInput { pen: true, lever_down: true, ..Default::default() }));
+        assert_eq!(o.train.map(|c| c.lever), Some(-1));
+        assert_eq!(o.touch, None);
+        let o = run(&mut m, tr(PadInput { pen: true, lever_down: true, ..Default::default() }), 5);
+        assert_eq!(o.touch, None);
+        // Outside the train LT is still the pen and nothing is commanded.
+        let mut m = PadMapper::default();
+        let o = run(&mut m, PadInput { pen: true, lever_down: true, lever_up: true, whistle: true, ..Default::default() }, 3);
+        assert!(o.touch.is_some());
+        assert_eq!(o.train, None);
+    }
+
+    #[test]
+    fn train_whistle_fires_once_per_press() {
+        let mut m = PadMapper::default();
+        let w = tr(PadInput { whistle: true, ..Default::default() });
+        assert_eq!(m.frame(&w).train.map(|c| c.whistle), Some(true));
+        assert_eq!(run(&mut m, w, 5).train, None);
+        m.frame(&tr(PadInput::default()));
+        assert_eq!(m.frame(&w).train.map(|c| c.whistle), Some(true));
+    }
+
+    #[test]
+    fn train_switch_follows_stick_and_dpad_edges_and_the_walk_keys_stay_off() {
+        let mut m = walker();
+        let left = tr(PadInput { walk: (-0.9, 0.1), ..Default::default() });
+        let o = m.frame(&left);
+        assert_eq!(o.train.and_then(|c| c.switch), Some(TrainDir::Left));
+        assert_eq!(o.keys & DPAD, 0);
+        assert_eq!(m.frame(&left).train, None);
+        // A weak tilt releases it; the opposite direction fires at once.
+        assert_eq!(m.frame(&tr(PadInput { walk: (0.3, 0.0), ..Default::default() })).train, None);
+        assert_eq!(m.frame(&tr(PadInput { walk: (0.7, 0.0), ..Default::default() })).train.and_then(|c| c.switch), Some(TrainDir::Right));
+        m.frame(&tr(PadInput::default()));
+        let d = tr(PadInput { keys: KEY_LEFT, ..Default::default() });
+        assert_eq!(m.frame(&d).train.and_then(|c| c.switch), Some(TrainDir::Left));
+        assert_eq!(m.frame(&d).train, None);
+        // Vertical tilt is not a switch.
+        m.frame(&tr(PadInput::default()));
+        assert_eq!(m.frame(&tr(PadInput { walk: (0.2, -1.0), ..Default::default() })).train, None);
+    }
+
+    #[test]
+    fn leaving_the_train_context_rearms_the_edges() {
+        let mut m = PadMapper::default();
+        let up = tr(PadInput { lever_up: true, ..Default::default() });
+        assert!(m.frame(&up).train.is_some());
+        m.frame(&PadInput { lever_up: true, ..Default::default() });
+        assert!(m.frame(&up).train.is_some());
     }
 }

@@ -36,6 +36,9 @@ pub struct WindowOpts {
     pub link: Option<crate::LinkProvider>,
     /// Activates a hotspot by its id inside the game (no pen); called between frames.
     pub activate: Option<crate::ActivateFn>,
+    /// Train-driving context detector (game-agnostic); called once per frame. With `train` runs the pad's train commands.
+    pub train_active: Option<crate::gamepad::TrainActiveFn>,
+    pub train: Option<crate::gamepad::TrainFn>,
 }
 
 impl Default for WindowOpts {
@@ -51,6 +54,8 @@ impl Default for WindowOpts {
             hotspots: None,
             link: None,
             activate: None,
+            train_active: None,
+            train: None,
         }
     }
 }
@@ -110,12 +115,16 @@ impl App {
     }
 
     fn step_frame(&mut self) {
-        let pad = self.pad.poll(!self.nds.touch_screen_is_3d());
+        let train_ctx = self.opts.train_active.as_ref().is_some_and(|f| f(&self.nds));
+        let pad = self.pad.poll(!self.nds.touch_screen_is_3d(), train_ctx);
         let pad = if self.focused { pad } else { PadOutput::default() };
         self.pad_cursor = pad.cursor;
         self.focus = pad.focus;
         if let (Some(id), Some(f)) = (pad.activate, self.opts.activate.as_mut()) {
             f(&mut self.nds, id);
+        }
+        if let (Some(cmd), Some(f)) = (pad.train.as_ref(), self.opts.train.as_mut()) {
+            f(&mut self.nds, cmd);
         }
         let t = self.touch().or(pad.touch);
         self.nds.set_input(self.keys | pad.keys, t);
