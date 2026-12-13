@@ -36,6 +36,17 @@ TRAIN.md (`TrainActiveFn` / `TrainFn`, `TrainCmd`), PH only fills the callbacks.
   persists, and resets when the ship scene ends. In the sailing context the right stick is not the free cursor.
 - Evidence (`NDS_SEA_DEBUG=1` prints `sea-camera:`): eye 1 unit behind the target at orbit 0; stick right 60 frames: orbit 0.84 rad, the ship seen from the side; 120 frames: seen from the other side; stick up: the view from above.
 
+## Jump / boost (RB)
+- The round arrow button at the bottom centre of the sailing view (touch layout with the 3D view on the bottom screen, next to Menu / Route) is the ship's jump: a leap with a speed burst. It is not a widget (not in the hotspot list); the course manager
+  hit-tests it (`0x0213db38(R)`: box id `0x10` index 1 via `0x02034b4c`), a press and a release inside it sets the byte `R+0x40` for that frame (the manager clears it at the start of its next update). The per-frame boost function `0x021371f8(ship)`
+  (called from the sailing update `0x02136c84` of the state-0 handler) reads it through the getter `0x0213dc38(R)` and answers: `ship+0x27c = 1` (speed fixed to `ship+0x7c`, ~1.13 x the target speed), cooldown `ship+0x270 = 0x14`,
+  `+0x274 = 8`, the wake effect, a speed kick. Found by diffing the code that reads the pen state for a tap on the button against taps elsewhere (`rwatch 0x027e0d78`): only `0x0213dbbc` ran for the button.
+- Pad: RB (an edge, one jump per press; `TrainCmd::whistle` level in the mapper) asks for a boost; an `EntryHook` at the entry of `0x021371f8` writes `R+0x40 = 1` just before the function reads it, so the game's own code does the rest (cooldown and state checks included).
+  Writing the flag at the getter's first call was not enough: other callers use the same getter earlier in the frame and the manager clears the byte before the next frame's boost function.
+- Evidence (`NDS_SEA_FORCE=1`, stick forward, `touch=None`): before: `ship+0x27c = 0`, y -0.24, speed target 192; RB: `+0x27c = 1`, `+0x270 = 20`, `+0x274 = 8`, then the height rises -0.24 -> +0.23 within 12 frames and falls to -0.30 after ~30 frames (the leap),
+  `+0x27c` back to 0 at the landing, forward speed 196 -> 266 (the full-speed value); without RB the height stays -0.21 (flat).
+- Limits: the first sailing's story lock (`ship+0x26e`) is lifted only by the debug switch; the cooldown (20 frames) and the game's own state checks still apply, so RB during a cut scene or the cooldown does nothing; the click sound of the pen path is not replayed.
+
 ## Reaching the sea headless
 - On the user's save copy (`NDS_ROM` = the D-pad patched dump): file Link -> Adventure, then before the load finishes `poke 0x20eaaa4 0` (save mirror area word 0) puts Link on the ship at the open sea (area words 1..5 load nothing).
   The first sailing's tutorial keeps the ship locked (`+0x26e = 0`, scene mode `0x027e077c = 0x11`, camera mode state machine `0x021162e4`) until a course is drawn; the chart ("feather pen") screen did not accept a drawn line headless
