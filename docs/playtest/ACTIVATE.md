@@ -70,4 +70,18 @@ gestures (the spin circle, slashes). Everything else is activated in the game's 
   (headless `touch=None` throughout). Calling `0x0203bd48` directly was not tried (its sound call stalls the game when made between frames in ST).
 - Verified headless on a copy of the user's save (Mercay, shop NPC): cursor sent to the top of the screen with the right stick, A on "Welcome, shopper! ..." -> `keys=0x1 touch=None`, the shop opens (without A it
   stays); Menu -> Save -> "Save your progress?": A on the focused Yes -> `activate=0x21b24e8 touch=None keys=0x0`, "Saving..."; B -> `activate=0x21b24d8` (No), the prompt closes without saving.
-- Not covered: other PH touch screens (menu bar, shops, sea chart, item menus) still have no direct activation (id 0 = pen tap on the focused hotspot).
+
+## Phantom Hourglass menus, shops and the in-game pen (no pen on the controller)
+- **Widgets** (menu bar 0x020e893c, choice rows 0x020e8958, map / chart / collection back arrows and Memo / Erase): every widget hotspot has `id = widget address`; the pad activates it with the same
+  pen-state replay at the widget's own update (`hotspots.rs`, 4 steps through the DTCM touch state `0x027e0d78`). The menu bar slides over the live 3D world, so its hotspots are `modal`
+  (`Hotspot::modal`): the mapper treats the screen as a menu (stick = focus, A / B = confirm / back) while one is alive. Verified headless: Y opens the bar, stick right moves the focus, A on Collection / Sea chart / Map
+  gives `activate=<widget> touch=None`, B on the map's back arrow closes it.
+- **Everything else** (item / collection slots, shop items and Buy / Quit, sea chart cells, 3D taps on NPCs and objects, drawing) is read by the game from its touch sample. `PenFn` (`WindowOpts::pen` /
+  `HeadlessOpts::pen`, PH `crates/runtime/src/pen.rs`): the game polls the controller into a stack sample `{x, y, touching, flags}` and hands it to `0x0207ad30(state, sample, ..)`; the runtime overwrites that sample
+  (`EntryWrite` on `r1`, flags 0 = fresh) with the pad's pen position, so the pad's cursor / click / drag gestures are drawn **inside the game**; the touch controller and the screen are never touched
+  (the mapper's `touch` output only feeds `PenFn`; the real mouse still goes through the controller). Verified: shop (cursor on the bombs, A -> "So that's 10 bombs, yes?", cursor on Buy, A -> purchase answer),
+  item screen B (`PadProfile::back_tap` = the bottom-left back arrow, custom code without hotspots), Y opening the menu bar.
+- **Message probe**: PH's text window update `0x02038efc` also runs for an idle object in the world; the usable signal is `0x02039438` (the box's bounds, asked every frame while a box is drawn). The shop's standing
+  prompt ("If there's something you want, tap it!") is the same class but its mode word `+0x15c` has bit 16 clear, so only dialogues count as a message and the shop keeps its cursor / click.
+- **Not done**: shop items and buttons, item slots and chart cells have no focus hotspots (cursor + A instead). Probing the shop items' 3D hit test between frames (`0x0202b8e0` via `debug_call9`) to get their rectangles
+  breaks talking to the shopkeeper afterwards (the call has side effects), so it was dropped.

@@ -36,6 +36,8 @@ pub struct WindowOpts {
     pub link: Option<crate::LinkProvider>,
     /// Activates a hotspot by its id inside the game (no pen); called between frames.
     pub activate: Option<crate::ActivateFn>,
+    /// Draws the pad's pen inside the game (see [`crate::PenFn`]); without it the pad touches the controller.
+    pub pen: Option<crate::PenFn>,
     /// Train-driving context detector (game-agnostic); called once per frame. With `train` runs the pad's train commands.
     pub train_active: Option<crate::gamepad::TrainActiveFn>,
     pub train: Option<crate::gamepad::TrainFn>,
@@ -56,6 +58,7 @@ impl Default for WindowOpts {
             hotspots: None,
             link: None,
             activate: None,
+            pen: None,
             train_active: None,
             train: None,
             message_active: None,
@@ -131,7 +134,13 @@ impl App {
         if let (Some(cmd), Some(f)) = (pad.train.as_ref(), self.opts.train.as_mut()) {
             f(&mut self.nds, cmd);
         }
-        let t = self.touch().or(pad.touch);
+        let t = match self.opts.pen.as_mut() {
+            Some(pen) => {
+                pen(&mut self.nds, pad.touch);
+                self.touch()
+            }
+            None => self.touch().or(pad.touch),
+        };
         self.nds.set_input(self.keys | pad.keys, t);
         self.nds.set_mic_blow(pad.blow);
         self.nds.run_frame();

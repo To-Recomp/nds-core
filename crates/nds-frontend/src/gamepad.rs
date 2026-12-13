@@ -69,11 +69,14 @@ pub struct PadProfile {
     pub block_arrows: bool,
     /// The DS A / B keys advance dialogue boxes (the pad forwards them instead of tapping the text box).
     pub dialogue_keys: bool,
+    /// Where the full-screen menus keep their back arrow (bottom-left): B taps it on a menu screen whose hotspots do
+    /// not name a back button (item / collection screens built from custom code).
+    pub back_tap: Option<(u8, u8)>,
 }
 
 impl Default for PadProfile {
     fn default() -> Self {
-        PadProfile { menu: (10, 184), walk_keys: false, block_arrows: false, dialogue_keys: false }
+        PadProfile { menu: (10, 184), walk_keys: false, block_arrows: false, dialogue_keys: false, back_tap: None }
     }
 }
 
@@ -357,7 +360,7 @@ impl PadMapper {
         // message box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons). The Menu button is
         // not required: the game hides it while Link walks under it, which must not drop the walk keys for a second.
         let banner = i.banner && hud_only && !i.message;
-        let menu_screen = i.menu_screen && !banner;
+        let menu_screen = (i.menu_screen && !banner) || self.hotspots.iter().any(|h| h.modal);
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
         if menu_screen != self.menu_ctx {
             self.ctx_frames += 1;
@@ -384,6 +387,9 @@ impl PadMapper {
             }
         }
         let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only && !i.message;
+        if std::env::var_os("NDS_PAD_DEBUG").is_some() {
+            eprintln!("pad-debug: menu_screen {menu_screen} ctx {} nav {nav_active} hud_only {hud_only} spots {} forced {} message {}", self.menu_ctx, self.hotspots.len(), self.forced, i.message);
+        }
         if nav_active {
             self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
         } else {
@@ -479,6 +485,9 @@ impl PadMapper {
                     click_at.map(|_| Gesture::Click)
                 }
             }
+        } else if self.menu_ctx && p_back && !i.message && self.profile.back_tap.is_some() && !self.hotspots.iter().any(|h| h.back) {
+            click_at = self.profile.back_tap.map(|(x, y)| (x as f32, y as f32));
+            Some(Gesture::Click)
         } else if self.menu_ctx {
             // A dialogue box (or a screen without known buttons): the game's own A / B keys advance it
             // when the profile says so, else A taps the text box, or the cursor once the player has
@@ -1130,6 +1139,19 @@ mod tests {
         assert_eq!(o.keys & KEY_B, KEY_B);
         // The message went away: the focus is re-acquired.
         assert!(nav(&mut m, PadInput::default()).focus.is_some());
+    }
+
+    #[test]
+    fn a_modal_widget_makes_the_world_a_menu_for_focus_navigation() {
+        let mut m = PadMapper::default();
+        let bar: Vec<Hotspot> = vec![Hotspot::new(0, 162, 18, 191).with_modal().with_id(6), Hotspot::new(24, 167, 63, 191).with_modal().with_id(7), Hotspot::new(102, 162, 138, 191).with_modal().with_id(8)];
+        m.set_hotspots(&bar);
+        // The 3D world is still on the touch screen (menu_screen false) but the bar takes the stick.
+        run(&mut m, PadInput::default(), CONTEXT_DEBOUNCE_FRAMES as usize + 1);
+        assert!(m.frame(&PadInput::default()).focus.is_some());
+        let o = m.frame(&PadInput { confirm: true, ..Default::default() });
+        assert_eq!(o.touch, None);
+        assert!(o.activate.is_some());
     }
 
     #[test]

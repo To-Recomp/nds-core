@@ -25,6 +25,8 @@ pub struct HeadlessOpts {
     pub link: Option<crate::link::LinkProvider>,
     /// Direct activation of hotspots by id (interactive `pad` command).
     pub activate: Option<crate::hotspot::ActivateFn>,
+    /// Pad pen drawn inside the game instead of on the touch controller (interactive `pad` command).
+    pub pen: Option<crate::hotspot::PenFn>,
     /// Train-driving context detector and command runner (interactive `pad` command).
     pub train_active: Option<crate::gamepad::TrainActiveFn>,
     pub train: Option<crate::gamepad::TrainFn>,
@@ -239,7 +241,13 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     if let (Some(cmd), Some(f)) = (o.train.as_ref(), opts.train.as_mut()) {
                         f(&mut nds, cmd);
                     }
-                    nds.set_input(o.keys, o.touch);
+                    match opts.pen.as_mut() {
+                        Some(pen) => {
+                            pen(&mut nds, o.touch);
+                            nds.set_input(o.keys, None);
+                        }
+                        None => nds.set_input(o.keys, o.touch),
+                    }
                     nds.run_frame();
                     abuf.clear();
                     nds.drain_audio(&mut abuf);
@@ -259,7 +267,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         arrows = crate::arrows::detect(&nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400), link_at);
                         pad.set_arrows(&arrows);
                     }
-                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?} train={:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate, o.train);
+                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?} train={:?} message={} cursor={:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate, o.train, i.message, o.cursor);
                 }
                 println!("ok frame {frames} {out}");
             }

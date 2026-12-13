@@ -14,7 +14,15 @@ pub struct Hotspot {
     /// Opaque handle the game runtime can act on directly ([`ActivateFn`]); 0 = none (the pad then taps
     /// the rectangle with the pen).
     pub id: u32,
+    /// The element belongs to a UI that takes over the stick even while the 3D world is still drawn (PH menu bar):
+    /// the pad treats the screen as a menu.
+    pub modal: bool,
 }
+
+/// Draws the pad's pen inside the game: the runtime writes the touch sample the game's own input code would read
+/// (`Some` = pen down at that screen position, `None` = up), so the pad never touches the controller or the
+/// screen. Called once per frame between frames with the pad's pen state.
+pub type PenFn = Box<dyn FnMut(&mut nds::Nds, Option<(u8, u8)>)>;
 
 /// Activates the UI element `id` of a [`Hotspot`] inside the game (the runtime writes the state a tap
 /// would have produced), so the pad never has to touch the screen for it. Called between frames.
@@ -22,11 +30,16 @@ pub type ActivateFn = Box<dyn FnMut(&mut nds::Nds, u32)>;
 
 impl Hotspot {
     pub fn new(x0: u8, y0: u8, x1: u8, y1: u8) -> Hotspot {
-        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false, id: 0 }
+        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false, id: 0, modal: false }
     }
 
     pub fn with_id(mut self, id: u32) -> Hotspot {
         self.id = id;
+        self
+    }
+
+    pub fn with_modal(mut self) -> Hotspot {
+        self.modal = true;
         self
     }
 
