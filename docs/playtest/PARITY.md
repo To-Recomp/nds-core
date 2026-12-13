@@ -29,7 +29,7 @@ Verified = reproduced headless on a copy of the user's save with `touch=None` / 
 | Camera / right stick | train camera look | free cursor | - | ST |
 | Sailing (PH): Go / Stop | n/a | RT = Go, LT = Stop (lever `R+0x1c`), LT is not the pen while sailing | state | headless with the tutorial lock lifted (`NDS_SEA_FORCE`): ship accelerates on RT, stops on LT, `touch=None` (SEA.md) |
 | Sailing (PH): left stick steering | n/a | two point course ahead of the ship rewritten each frame + Go; neutral / back / LT = Stop | state | headless (forced): arcs, stops, resumes (SEA.md); mouse drawing next to it not verified |
-| Sailing (PH): jump | n/a | RB = the ship's jump button (`R+0x40` event, game's own boost code) | state | headless (forced): height -0.24 -> +0.23 -> -0.30, `touch=None` (SEA.md) |
+| Sailing (PH): jump | n/a | RB = the ship's jump button (`R+0x40` event, game's own boost code), always at full Go speed | state | headless (forced): amplitude 0.88-0.90 in every case (was 0.24-0.62), `touch=None` (SEA.md) |
 | Sailing (PH): camera | train camera (right stick) | right stick orbits the camera (`EntryHook` before the look-at) | state | headless: side and top views (SEA.md); the pen never rotated the sea camera (it aims the cannon) |
 | Microphone blow | X (`blow`) | X (`blow`) | mic flag | **verified after `PenFn`** (headless `pad ... x` now sets the mic): with X the game's mic buffer (PH 0x20ee800, ST 0x21abce0, 1 KB) holds noise 16..239 instead of flat 0x80 |
 | Cursor mode (R3) | left stick = cursor | same | in-game pen | unit |

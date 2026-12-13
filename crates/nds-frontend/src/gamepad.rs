@@ -377,7 +377,10 @@ impl PadMapper {
         let banner = i.banner && hud_only && !i.message;
         // A modal widget (PH menu bar) keeps the world a menu while the bar is up; the HUD Menu button the game keeps listing
         // as the same widget class after the bar closed is not a bar: with only that button left the world is back.
-        let menu_screen = (i.menu_screen && !banner) || (!hud_only && self.hotspots.iter().any(|h| h.modal));
+        // In a game's driving context (the train, the ship) a touch screen that no widget but the HUD button claims is still the cockpit: a
+        // notification box or an effect over the 3D view does not turn the stick into a menu cursor.
+        let cockpit = i.train && hud_only;
+        let menu_screen = (i.menu_screen && !banner && !cockpit) || (!hud_only && self.hotspots.iter().any(|h| h.modal));
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
         if menu_screen != self.menu_ctx {
             self.ctx_frames += 1;
@@ -1543,6 +1546,25 @@ mod tests {
         // Outside the train the stick is not a steering command.
         let mut m = PadMapper::default();
         assert_eq!(m.frame(&PadInput { walk: (0.0, 1.0), ..Default::default() }).train, None);
+    }
+
+    #[test]
+    fn a_notification_over_the_cockpit_does_not_take_the_stick_but_a_blocking_message_does() {
+        // The touch screen looks like a menu (a box over the 3D view), no widget but the HUD button, the game reports no blocking message:
+        // the stick keeps steering, the shoulder / trigger commands keep working and no cursor appears.
+        let mut m = PadMapper::default();
+        m.set_hotspots(&[Hotspot::new(208, 170, 255, 191).with_modal().with_id(9)]);
+        let note = tr(PadInput { menu_screen: true, walk: (0.0, 1.0), ..Default::default() });
+        let o = run(&mut m, note, CONTEXT_DEBOUNCE_FRAMES as usize + 5);
+        let c = o.train.expect("steering continues");
+        assert!(c.steer.1 > 0.9, "{c:?}");
+        assert_eq!(o.cursor, None);
+        let o = m.frame(&tr(PadInput { menu_screen: true, walk: (0.0, 1.0), lever_up: true, whistle: true, ..Default::default() }));
+        let c = o.train.unwrap();
+        assert!(c.lever == 1 && c.whistle && c.steer.1 > 0.9, "{c:?}");
+        // A blocking message (the game pauses the ship) keeps taking the stick.
+        let o = m.frame(&tr(PadInput { menu_screen: true, message: true, walk: (0.0, 1.0), ..Default::default() }));
+        assert_eq!(o.train.map(|c| c.steer), None);
     }
 
     #[test]

@@ -45,7 +45,21 @@ TRAIN.md (`TrainActiveFn` / `TrainFn`, `TrainCmd`), PH only fills the callbacks.
   Writing the flag at the getter's first call was not enough: other callers use the same getter earlier in the frame and the manager clears the byte before the next frame's boost function.
 - Evidence (`NDS_SEA_FORCE=1`, stick forward, `touch=None`): before: `ship+0x27c = 0`, y -0.24, speed target 192; RB: `+0x27c = 1`, `+0x270 = 20`, `+0x274 = 8`, then the height rises -0.24 -> +0.23 within 12 frames and falls to -0.30 after ~30 frames (the leap),
   `+0x27c` back to 0 at the landing, forward speed 196 -> 266 (the full-speed value); without RB the height stays -0.21 (flat).
+- **Height**: the leap's vertical impulse is a function of the ship's speed (`ship+0x78` forward speed, turned into the factor `+0x84` inside the boost function and clamped to the lever's speed). Measured amplitude (peak y minus y at takeoff,
+  20.12 units) before: 0.24 (slow / turning / low speed), 0.39 (speed 2649), 0.58 (3295), 0.62 (4096 + wave); the pen player taps at full speed. The pad jump now takes off at the full Go speed: the entry hook of `0x021371f8` writes the Go lever
+  (`R+0x1c = R+0x20 = 2`) and `ship+0x78` = the literal of `0x021366c4` (266) when the ship is moving (`+0x78 > 20`; a ship standing still is not set going). After: 0.88-0.90 in every case (full tilt, partial 0.5, both turns, diagonal, press during the cooldown
+  window of the previous jump (+10 frames), press right at the landing (+24), early press at speed 1355).
 - Limits: the first sailing's story lock (`ship+0x26e`) is lifted only by the debug switch; the cooldown (20 frames) and the game's own state checks still apply, so RB during a cut scene or the cooldown does nothing; the click sound of the pen path is not replayed.
+
+## Notifications while sailing, stick + RB
+- "May the player sail now" comes from the game: `ship+0x26e` (gates incl. scene mode) and `ship+0x4f1` = the result of `0x0213a4f0(ship)` stored every update (an event / dialogue the game runs over the ship, state 3..6 = blocked). `sea::free` = `+0x26e != 0 && +0x4f1 == 0`.
+  PH's message probe (`0x02039438`, text window drawn) is now `!sea::free && probe`: a text box over a ship that the game keeps sailing is a notification, not a dialogue; a blocking dialogue (ship blocked) still takes A / B and the stick.
+- Mapper: in a driving context (`PadInput::train`) a touch screen with no widget but the HUD button is the cockpit, whatever the 3D-view heuristic says: a box or an effect over the view no longer turns the stick into a menu cursor / focus (`menu_screen` is
+  cleared); steering, RT / LT / RB and the camera keep working. Steering is only written while `free`.
+- A stick course is dropped after 3 frames without a stick command (was 1) so a single dropped frame cannot stop the ship.
+- Not reproduced: a stop at the landing with stick + RB (headless, forced lock: 500 frame fuzz with RB every 23 frames at several tilts / turns; lever, count, index and speed stay put across the landing; RT / RB / RB+RT while steering keep speed >= 3511).
+  The candidates that fit "stops when it lands, needs a neutral stick": a notification at the landing taking the stick (fixed above) and `ship+0x26e` flipping at the landing (the forced runs pin it to 1). The trap notification itself could not be triggered headless (the
+  tutorial boxes are not the text window class and `+0x4f1` stayed 0 for them and for the chart screens); the blocked case (`+0x4f1 = 1`) was not observed live.
 
 ## Reaching the sea headless
 - On the user's save copy (`NDS_ROM` = the D-pad patched dump): file Link -> Adventure, then before the load finishes `poke 0x20eaaa4 0` (save mirror area word 0) puts Link on the ship at the open sea (area words 1..5 load nothing).
