@@ -22,7 +22,7 @@ TRAIN.md (`TrainActiveFn` / `TrainFn`, `TrainCmd`), PH only fills the callbacks.
 - The course is a list at `R+4` of 12 byte points (x, y, z 20.12), one distance word per point at `R+8`, `R+0xc` (u16) the count, `R+0xe` (s16) the index of the point being sailed to (-1 none).
   The chart overlay (`0x0212...`, pen -> `0x02079240` chart to world -> `0x0213d38c(R, &p, 1)`) appends the drawn points (spacing checked, 0x100 at most).
 - While the stick is tilted (and `ship+0x26e != 0`, no message, no menu focus) `steer` writes a two point course every frame: `{ship position, ship position + 16 units at (facing + stick_x * 4600)}`, count 2, index 1, lever Go (slow
-  notch below 0.55 tilt). A lead bigger than ~25 degrees made the ship slow to a halt while turning (its own turn limit is ~125 units per frame), so the target is always relative to the actual facing. Stick right = clockwise.
+  notch below 0.55 tilt). A lead bigger than ~25 degrees made the ship slow to a halt while turning (its own turn limit is ~125 units per frame), so the target is always relative to the actual facing. Stick right = counter-clockwise (inverted at the user's request; the first version was clockwise).
   Pulling the stick back (`dy < -0.3`) or pressing LT drops the course and sets Stop (LT wins until the stick has been neutral); stick back to neutral does the same for the course the stick wrote (a course drawn with the mouse is untouched
   unless the stick is tilted while it exists: then the stick course replaces it).
 - Evidence: forward: speed 801 -> 3572 and the ship moves 12 units; sideways (1.0, 0.5): the ship runs a clockwise arc (facing 0xc000 -> 0x0a3d over 360 frames, speed 4081 the whole time, 8 units); LT while steering: lever 0, cnt 0, speed 3249 -> 15
