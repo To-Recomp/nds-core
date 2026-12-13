@@ -137,6 +137,9 @@ pub struct TrainCmd {
     pub switch: Option<TrainDir>,
     /// Camera look from the right stick (dead zone applied, rescaled; x right, y up, -1..1 per axis), a level.
     pub camera: (f32, f32),
+    /// Left stick (dead zone applied, rescaled; x right, y up, -1..1 per axis), a level: direct steering of a vehicle that
+    /// follows a drawn course. Zero while the stick drives a menu focus or a message box is up.
+    pub steer: (f32, f32),
 }
 
 /// Runs a [`TrainCmd`] inside the game (guest-state writes, no pen); called between frames.
@@ -311,7 +314,9 @@ impl PadMapper {
         let switch = if dir != self.switch_prev { dir } else { None };
         self.switch_prev = dir;
         let camera = radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m));
-        (lever != 0 || whistle || switch.is_some() || camera != (0.0, 0.0)).then_some(TrainCmd { lever, whistle, switch, camera })
+        let steer = radial(i.walk, WALK_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m));
+        // `steer` is reset by `frame` while a menu or a message box owns the stick; the command is kept only if something is left.
+        Some(TrainCmd { lever, whistle, switch, camera, steer })
     }
 
     /// Where a stroke is centred. The spin circles Link himself (the game only recognises a circle that
@@ -408,6 +413,12 @@ impl PadMapper {
         if std::env::var_os("NDS_PAD_DEBUG").is_some() {
             eprintln!("pad-debug: menu_screen {menu_screen} ctx {} nav {nav_active} hud_only {hud_only} spots {} forced {} message {}", self.menu_ctx, self.hotspots.len(), self.forced, i.message);
         }
+        let train = train.and_then(|mut t| {
+            if nav_active || i.message {
+                t.steer = (0.0, 0.0);
+            }
+            (t != TrainCmd::default()).then_some(t)
+        });
         if nav_active {
             self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
         } else {
@@ -1512,6 +1523,29 @@ mod tests {
     }
 
     #[test]
+    fn train_left_stick_is_a_steering_level_unless_a_menu_or_a_message_owns_it() {
+        let mut m = PadMapper::default();
+        let c = m.frame(&tr(PadInput { walk: (0.0, 1.0), ..Default::default() })).train.unwrap();
+        assert!(c.steer.0 == 0.0 && c.steer.1 > 0.9, "{c:?}");
+        let half = m.frame(&tr(PadInput { walk: (0.6, 0.0), ..Default::default() })).train.unwrap().steer;
+        assert!(half.0 > 0.3 && half.0 < 0.7 && half.1 == 0.0, "{half:?}");
+        // Dead zone: nothing.
+        assert_eq!(m.frame(&tr(PadInput { walk: (0.1, 0.05), ..Default::default() })).train, None);
+        // A message box keeps the stick out of the steering.
+        let c = m.frame(&tr(PadInput { walk: (0.0, 1.0), message: true, ..Default::default() })).train;
+        assert_eq!(c.map(|c| c.steer), None);
+        // So does a menu focus (the sea chart's back arrow, a modal widget).
+        let mut m = PadMapper::default();
+        m.set_hotspots(&[Hotspot::new(0, 162, 18, 191).with_modal().with_id(6), Hotspot::new(102, 162, 138, 191).with_modal().with_id(8)]);
+        let o = run(&mut m, tr(PadInput { walk: (0.0, 1.0), ..Default::default() }), CONTEXT_DEBOUNCE_FRAMES as usize + 3);
+        assert!(o.focus.is_some());
+        assert_eq!(o.train.map(|c| c.steer), None);
+        // Outside the train the stick is not a steering command.
+        let mut m = PadMapper::default();
+        assert_eq!(m.frame(&PadInput { walk: (0.0, 1.0), ..Default::default() }).train, None);
+    }
+
+    #[test]
     fn train_lt_lowers_the_lever_and_is_not_the_pen() {
         let mut m = PadMapper::default();
         let o = m.frame(&tr(PadInput { pen: true, lever_down: true, ..Default::default() }));
@@ -1544,17 +1578,17 @@ mod tests {
         let o = m.frame(&left);
         assert_eq!(o.train.and_then(|c| c.switch), Some(TrainDir::Left));
         assert_eq!(o.keys & DPAD, 0);
-        assert_eq!(m.frame(&left).train, None);
+        assert_eq!(m.frame(&left).train.and_then(|c| c.switch), None);
         // A weak tilt releases it; the opposite direction fires at once.
-        assert_eq!(m.frame(&tr(PadInput { walk: (0.3, 0.0), ..Default::default() })).train, None);
+        assert_eq!(m.frame(&tr(PadInput { walk: (0.3, 0.0), ..Default::default() })).train.and_then(|c| c.switch), None);
         assert_eq!(m.frame(&tr(PadInput { walk: (0.7, 0.0), ..Default::default() })).train.and_then(|c| c.switch), Some(TrainDir::Right));
         m.frame(&tr(PadInput::default()));
         let d = tr(PadInput { keys: KEY_LEFT, ..Default::default() });
         assert_eq!(m.frame(&d).train.and_then(|c| c.switch), Some(TrainDir::Left));
-        assert_eq!(m.frame(&d).train, None);
+        assert_eq!(m.frame(&d).train.and_then(|c| c.switch), None);
         // Vertical tilt is not a switch.
         m.frame(&tr(PadInput::default()));
-        assert_eq!(m.frame(&tr(PadInput { walk: (0.2, -1.0), ..Default::default() })).train, None);
+        assert_eq!(m.frame(&tr(PadInput { walk: (0.2, -1.0), ..Default::default() })).train.and_then(|c| c.switch), None);
     }
 
     #[test]

@@ -94,6 +94,14 @@ pub struct EntryWrite {
     pub until: u64,
 }
 
+/// A persistent callback run at every entry of `pc` by `cpu` (checked once per block entry), with the machine's bus and the registers.
+/// Unlike [`EntryWrite`] it can compute what it writes from guest state at that exact point of the frame.
+pub struct EntryHook {
+    pub cpu: CpuId,
+    pub pc: u32,
+    pub f: Box<dyn FnMut(&mut Bus, &mut [u32; 16])>,
+}
+
 /// One logged write of a watched range.
 #[derive(Clone, Copy, Debug)]
 pub struct WatchHit {
@@ -125,6 +133,8 @@ pub struct Bus {
     pub trace: Option<Box<dyn FnMut(CpuId, u32, &[u32; 16], u32)>>,
     /// Pending one-shot writes at a code entry (empty = one `is_empty` check per block).
     pub entry_writes: Vec<EntryWrite>,
+    /// Persistent callbacks at a code entry (empty = one `is_empty` check per block).
+    pub entry_hooks: Vec<EntryHook>,
     /// Debug write watchpoint (harness `watch` command); None = off (one branch per write).
     pub watch: Option<Box<Watch>>,
     /// Debug read watchpoint (harness `rwatch`): logs (cpu, pc, lr, addr) of ARM data loads in the range.
@@ -262,6 +272,7 @@ impl Bus {
             cycles: 0,
             trace: None,
             entry_writes: Vec::new(),
+            entry_hooks: Vec::new(),
             watch: None,
             rwatch: None,
             main: vec![0; 0x40_0000],
@@ -545,6 +556,18 @@ impl Bus {
     pub fn write16(&mut self, cpu: CpuId, addr: u32, v: u16) {
         self.write_sz(cpu, addr & !1, v as u32, 2, true)
     }
+    /// Runs the [`EntryHook`]s registered for `pc` (hooks added by a hook take effect from the next entry).
+    pub fn run_entry_hooks(&mut self, cpu: CpuId, pc: u32, r: &mut [u32; 16]) {
+        let mut hooks = std::mem::take(&mut self.entry_hooks);
+        for h in hooks.iter_mut() {
+            if h.cpu as u8 == cpu as u8 && h.pc == pc {
+                (h.f)(self, r);
+            }
+        }
+        hooks.append(&mut self.entry_hooks);
+        self.entry_hooks = hooks;
+    }
+
     #[inline]
     /// Fires the pending [`EntryWrite`]s matching `pc` / `r0` and drops the expired ones.
     pub fn run_entry_writes(&mut self, cpu: CpuId, pc: u32, r: &[u32; 16]) {

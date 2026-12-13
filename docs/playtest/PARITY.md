@@ -27,6 +27,9 @@ Verified = reproduced headless on a copy of the user's save with `touch=None` / 
 | Rail switch | stick / D-pad left-right writes the state + junction node | n/a | state | ST headless (top map follows) |
 | Train lever / whistle / camera | RT/LT, RB, right stick | n/a | state | ST headless |
 | Camera / right stick | train camera look | free cursor | - | ST |
+| Sailing (PH): Go / Stop | n/a | RT = Go, LT = Stop (lever `R+0x1c`), LT is not the pen while sailing | state | headless with the tutorial lock lifted (`NDS_SEA_FORCE`): ship accelerates on RT, stops on LT, `touch=None` (SEA.md) |
+| Sailing (PH): left stick steering | n/a | two point course ahead of the ship rewritten each frame + Go; neutral / back / LT = Stop | state | headless (forced): arcs, stops, resumes (SEA.md); mouse drawing next to it not verified |
+| Sailing (PH): camera | train camera (right stick) | right stick orbits the camera (`EntryHook` before the look-at) | state | headless: side and top views (SEA.md); the pen never rotated the sea camera (it aims the cannon) |
 | Microphone blow | X (`blow`) | X (`blow`) | mic flag | **verified after `PenFn`** (headless `pad ... x` now sets the mic): with X the game's mic buffer (PH 0x20ee800, ST 0x21abce0, 1 KB) holds noise 16..239 instead of flat 0x80 |
 | Cursor mode (R3) | left stick = cursor | same | in-game pen | unit |
 

@@ -847,6 +847,9 @@ impl Cpu {
             if !bus.entry_writes.is_empty() {
                 bus.run_entry_writes(self.id, pcs, &self.r);
             }
+            if !bus.entry_hooks.is_empty() {
+                bus.run_entry_hooks(self.id, pcs, &mut self.r);
+            }
             if self.r[15] != self.irq_ret_addr() {
                 if let Some(f) = bus.provider_find(self.id, pcs) {
                     let next = f(self, bus);
