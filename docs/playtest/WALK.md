@@ -65,3 +65,6 @@ provide the mechanism and keep the layout (all addresses) identical.
 - `Nds::touch_screen_is_banner` (coverage in 11000..20000 px; dialogue boxes are 25k+) feeds `PadInput::banner`; when the only hotspot is the HUD Menu button and no message box is up the mapper
   keeps the world context. Menus (own widgets), message boxes and dialogue-sized overlays are unchanged. Verified headless after entering the cave: `keys=0x40` throughout and Link's y goes 92 -> 89 -> 88 -> 84
   while `objpx` is still 14337 (before the fix y stayed 94 for 175 frames).
+- Follow-up: the HUD Menu button disappears while Link walks under it (bottom-left; hotspot list empty for ~40+ frames, e.g. walking down in the Tunnel to the Tower room, also after a roll that ends there).
+  The first banner rule required that button, so under a banner the mapper fell back to cursor mode and the walk keys dropped for ~1 s (27 frames, debounce included). The rule now only needs "no widget other than
+  the Menu button, no message box". Headless trace, down-walk under the banner: 47-69 frames with empty hotspots, frames without the Down key 27 before, 0 after (with and without a roll).

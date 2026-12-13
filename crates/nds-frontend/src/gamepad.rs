@@ -353,9 +353,10 @@ impl PadMapper {
         // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
         // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
         let hud_only = self.hotspots.iter().all(crate::hotspot::is_menu_button);
-        // A room-name banner is a big sprite overlay on the live world: the HUD is still the only widget and no message
-        // box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons).
-        let banner = i.banner && !self.hotspots.is_empty() && hud_only && !i.message;
+        // A room-name banner is a big sprite overlay on the live world: no widget but (maybe) the HUD Menu button and no
+        // message box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons). The Menu button is
+        // not required: the game hides it while Link walks under it, which must not drop the walk keys for a second.
+        let banner = i.banner && hud_only && !i.message;
         let menu_screen = i.menu_screen && !banner;
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
         if menu_screen != self.menu_ctx {
@@ -1097,6 +1098,14 @@ mod tests {
         let mut m = walker();
         m.set_hotspots(&menu_spots());
         assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
+        // The HUD Menu button vanishes (Link walks under it): still the world.
+        let mut m = walker();
+        m.set_hotspots(&hud);
+        run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2);
+        m.set_hotspots(&[]);
+        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, KEY_UP);
+        let mut m = walker();
+        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, KEY_UP);
         // Not banner-sized (dialogue box): menu context as before.
         let mut m = walker();
         m.set_hotspots(&hud);
