@@ -57,6 +57,11 @@ const LEVER_REPEAT_EVERY: u32 = 12;
 const ARROW_HYSTERESIS: f32 = 1.25;
 const ARROW_RETAP_FRAMES: u32 = 30;
 const DIALOGUE_TAP: (f32, f32) = (128.0, 150.0);
+/// A tap on a screen without known buttons (the title screen) is only meant for a screen the player has not just left a world,
+/// dialogue or menu for: for this many frames after the last world / message / widget frame A is the game's own key instead.
+/// Between the boxes of a conversation, after a Yes / No answer and while a chest opens, the message probe is briefly false on a
+/// touch screen that still looks like a menu; a tap there lands on the 3D world and walks Link to it.
+const QUIET_FRAMES: u32 = 180;
 
 /// Per-game positions on the touch screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +197,8 @@ pub struct PadMapper {
     /// The cursor was moved by the player since the screen context last changed.
     moved: bool,
     ctx_frames: u32,
+    /// Frames since the last world, message-box or widget frame (see `QUIET_FRAMES`).
+    quiet: u32,
     /// Clickable rectangles of the touch screen (from the game); non-empty = focus navigation.
     hotspots: Vec<Hotspot>,
     nav: FocusNav,
@@ -253,6 +260,7 @@ impl PadMapper {
             menu_ctx: false,
             moved: false,
             ctx_frames: 0,
+            quiet: QUIET_FRAMES + 1,
             hotspots: Vec::new(),
             nav: FocusNav::new(),
             pending: None,
@@ -453,7 +461,13 @@ impl PadMapper {
         // A message box the game reports (MessageActiveFn) is advanced with the game's own A / B keys whatever the profile
         // and wherever the free cursor is; without that probe a profile may still send the keys to any menu-context
         // screen that has no widgets of its own (ST).
-        let dialogue_keys = (i.message || (self.profile.dialogue_keys && self.menu_ctx && !self.moved)) && !self.forced && !nav_active;
+        if !menu_screen || i.message || (!hud_only && !self.hotspots.is_empty()) {
+            self.quiet = 0;
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+        }
+        let just_left_dialogue = self.menu_ctx && !self.moved && self.quiet <= QUIET_FRAMES;
+        let dialogue_keys = (i.message || ((self.profile.dialogue_keys || just_left_dialogue) && self.menu_ctx && !self.moved)) && !self.forced && !nav_active;
         let started = if p_menu {
             match self.menu_hotspot().filter(|h| h.id != 0) {
                 Some(h) => {
@@ -1174,6 +1188,30 @@ mod tests {
         for _ in 0..20 {
             pts.extend(m.frame(&PadInput { menu_screen: true, ..Default::default() }).touch);
         }
+        assert!(!pts.is_empty());
+    }
+
+    #[test]
+    fn a_between_two_boxes_of_a_conversation_never_taps_the_world() {
+        // A conversation: world, box, a gap where the probe is false on a menu-looking touch screen, next box.
+        let mut m = PadMapper::new(PadProfile::default());
+        run(&mut m, PadInput::default(), 5);
+        let up = PadInput { menu_screen: true, message: true, ..Default::default() };
+        run(&mut m, up, 30);
+        let gap = PadInput { menu_screen: true, ..Default::default() };
+        let mut pts = Vec::new();
+        for n in 0..(QUIET_FRAMES as usize - 5) {
+            let o = m.frame(&PadInput { confirm: n % 8 == 0, keys: if n % 8 == 0 { KEY_A } else { 0 }, ..gap });
+            pts.extend(o.touch);
+            if n % 8 == 0 {
+                assert_eq!(o.keys & KEY_A, KEY_A, "A reaches the game as a key");
+            }
+        }
+        assert!(pts.is_empty(), "no phantom pen in the gap: {pts:?}");
+        // A screen that has been a menu for a long time without anything (title screen) still takes the tap.
+        run(&mut m, gap, 20);
+        let mut pts: Vec<_> = m.frame(&PadInput { confirm: true, ..gap }).touch.into_iter().collect();
+        pts.extend((0..20).filter_map(|_| m.frame(&gap).touch));
         assert!(!pts.is_empty());
     }
 

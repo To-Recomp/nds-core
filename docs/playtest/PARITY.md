@@ -8,26 +8,26 @@ Verified = reproduced headless on a copy of the user's save with `touch=None` / 
 | Feature | ST | PH | Pen-free | Verified |
 |---|---|---|---|---|
 | Walk (stick / D-pad) | D-pad keys (patched dump) | D-pad keys (patched dump) | keys | ST + PH headless (keys=0x40 etc.) |
-| Walk under a room-name banner / HUD button hidden | world context kept (`banner` rule) | same generic rule (PH world has no widgets) | keys | ST headless before/after; PH not seen with a banner |
-| Interact / attack (A) | DS A key | DS A key | keys | ST, PH (A advances boxes) |
-| Roll (B) | DS B key | DS B key | keys | ST headless (roll under banner); PH `-` |
-| Spin attack / whirlwind (LB) | circle around Link (Link position provider) | same (`link.rs`) | in-game pen | unit + earlier headless per game; not re-run after `PenFn` |
+| Walk under a room-name banner / HUD button hidden | world context kept (`banner` rule) | same generic rule (PH world has no widgets) | keys | ST headless before/after; PH: floor banner "1F" (Mountain Passage, 9.3-9.6k px, below the 11k menu threshold) walked 260 frames with `keys=0x80`, never dropped (verified after `PenFn`); a PH banner over 11k px was not met (no room / area title found in Mercay or the passage) |
+| Interact / attack (A) | DS A key | DS A key | keys | ST, PH (A advances boxes); after `PenFn`: PH A next to an NPC opened the box (`keys=0x1 touch=None`), enemy attack not seen (no enemy) |
+| Roll (B) | DS B key | DS B key | keys | ST headless (roll under banner); PH after `PenFn`: B + stick = `keys=0x42 touch=None`, Link rolls (dust frames) |
+| Spin attack / whirlwind (LB) | circle around Link (Link position provider) | same (`link.rs`) | in-game pen | **verified after `PenFn`**, both games: 24-point circle centred on Link (PH (196,94), ST (128,94)), only `PenFn` gets it (PH touch state 0x027e0d78 shows the circle), Link spins with the swoosh |
 | Menu open (Y) | Menu widget id | Menu widget id when listed, else in-game pen at the HUD button | yes | ST earlier; PH: bar opened with `touch` going only to `PenFn` |
 | Menu bar navigation / confirm / back | stick focus, A = widget id, B = back widget | same; bar hotspots are `modal` (bar slides over the live world) | yes (id) | ST earlier; PH: Y, stick, A on Collection / Sea chart / Map gave `activate=<widget> touch=None` |
 | Message boxes (A / B advance) | probe `0x020a442c` | probe `0x02039438` + mode word `+0x15c` bit 16 | keys | ST earlier; PH headless (cursor far from the box) |
 | Yes / No / choice rows (A = focused, B = last row) | `0x020a248c` list, pen-state replay at the list's handler | rows are widgets, same replay at the widget's update | yes (state replay) | both headless (`touch=None`) |
 | Save prompt | Menu -> Save -> Yes/No rows | Menu -> Save -> Yes/No rows | yes | PH headless (Yes saves, B = No); ST earlier |
-| Name entry keyboard | key rects asked from the game, id per key, injected at the key handler | keyboard keys are hotspots without id | ST id; PH in-game pen | ST earlier; PH `-` |
+| Name entry keyboard | key rects asked from the game, id per key, injected at the key handler | keyboard keys are hotspots without id | ST id; PH in-game pen | ST earlier; PH **verified after `PenFn`** (new game flow): stick moves the focus key by key, A types (`touch` only for `PenFn`, name `NDSes/`), OK = `activate=<id>` then Yes -> file named |
 | Shops | `-` (not looked at) | items / Buy / Quit are custom 3D / shape tests: cursor + A via in-game pen, no focus hotspots | in-game pen | PH headless: bombs selected, Buy answered |
 | Inventory / collection / item slots | widget hotspots, focus | Items screen has no hotspots (custom code): cursor + A (in-game pen), B = back arrow tap (`back_tap`) | ST id; PH in-game pen | PH: screen opens by widget id, B closes it |
 | Map / sea chart screens | widgets | map: widgets (Memo, Erase, back); chart: quadrant widget + back arrow; cells by cursor | id / in-game pen | PH: A opens, B closes the map |
 | Free pen: drawing / dragging / aiming | LT + right stick = pen at cursor | same | in-game pen | PH: LT held on the floor moved Link 128,130 -> 92,141 in 40 frames, `touch` only to `PenFn`; ST: LT on the Menu button opened it |
 | Boomerang path / bow / bombchu aim (PH), boomerang / whip / whirlwind aim, Phantom path (ST) | by LT + right stick drawing | by LT + right stick drawing | in-game pen | the pen works (above); no item-specific run; no stick-only aim / auto path (limit) |
-| Push / pull block arrows | `-` (not looked at) | OBJ cluster detect, stick taps the arrow (id 0 -> in-game pen) | in-game pen | PH earlier (BLOCKS.md) |
+| Push / pull block arrows | `-` (not looked at) | OBJ cluster detect, stick taps the arrow (id 0 -> in-game pen) | in-game pen | **not re-verified live**: the block room is behind the locked key door (no key, bombs need the pen to place), warping to other entrances loads only 1F / 2F; unit tests only. The tap goes through the same `PenFn` path verified for the shop / keyboard |
 | Rail switch | stick / D-pad left-right writes the state + junction node | n/a | state | ST headless (top map follows) |
 | Train lever / whistle / camera | RT/LT, RB, right stick | n/a | state | ST headless |
 | Camera / right stick | train camera look | free cursor | - | ST |
-| Microphone blow | X (`blow`) | X (`blow`) | mic flag | `-` (not re-run) |
+| Microphone blow | X (`blow`) | X (`blow`) | mic flag | **verified after `PenFn`** (headless `pad ... x` now sets the mic): with X the game's mic buffer (PH 0x20ee800, ST 0x21abce0, 1 KB) holds noise 16..239 instead of flat 0x80 |
 | Cursor mode (R3) | left stick = cursor | same | in-game pen | unit |
 
 ## Gaps closed in this pass
@@ -44,4 +44,23 @@ Verified = reproduced headless on a copy of the user's save with `touch=None` / 
   stick-only aim (e.g. aim with the stick and release to throw) exists in either game.
 - The in-game pen replaces the controller only for the pad; the touch screen sample is still sampled once per game poll, so very fast strokes are limited to the poll rate (about every other frame in ST).
 - ST pen: only the raw sample is overwritten; code that reads the PXI shared word directly (not seen) would not see the pad's pen.
-- Not re-verified after the `PenFn` change: spin / whirlwind, name-entry keyboard on PH, microphone blow, PH roll (B), PH block arrows.
+- Not re-verified live after the `PenFn` change: PH block arrows (see the table), a PH room banner over 11k px, enemy attack with A.
+
+## Regression pass after `PenFn` (headless, copy of the user's saves, `touch` real controller always None)
+| Item | Result |
+|---|---|
+| Whirlwind PH / ST | verified, no regression |
+| PH name-entry keyboard | verified, no regression |
+| Microphone blow PH / ST | verified, no regression |
+| PH roll (B), interact (A) | verified, no regression |
+| PH block push / pull | not verifiable headless (room unreachable) |
+| PH banner walk | verified for the floor banner (no stall); big banner not met |
+| **Phantom pen at the end of a conversation** | **regressed, fixed**: see below |
+
+### Phantom pen after a conversation / chest
+Symptom: Link walked toward a point of the screen with no input, at the end of a conversation. Cause: PH has no `dialogue_keys`; between two boxes of a conversation, after a Yes / No answer
+(the choice rows disappear) and while the next box is not yet reported, the message probe is false while the touch screen still looks like a menu (`objpx` 29k..41k), so a pressed A took the
+"screen without known buttons" branch and tapped `DIALOGUE_TAP` (128,150): the pad's pen, now drawn inside the game by `PenFn`, then walked Link to that point ([INFERENCE] before `PenFn` the same tap went to the touch controller
+and the game ignored it on the dialogue). Trace (Link's house NPC, A mashed): 40 frames of `touch=Some((128,150))` with `message=false`, Link 148 -> 82; after the fix 0 pen frames, Link stays.
+Fix (`gamepad.rs`): `PadMapper::quiet` counts frames since the last world frame, message box or widget (`QUIET_FRAMES` = 180); while it is within that window on a menu-looking screen whose cursor was not moved, A / B are the game's keys
+(no tap). The text-box tap stays for a screen the player never left a world / dialogue for (title screen). Chest opening was not reproduced (no reachable chest); the same screen state (no message, menu-looking touch screen) is covered by the rule.

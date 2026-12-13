@@ -205,7 +205,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             }
             ["pad", n, k, lx, ly, held @ ..] => {
                 // Drive the real pad mapper: N frames with DS keys K, left stick (LX, LY; y up) and held
-                // buttons from `a` `b` `y` `lb` `lt` `rt` `rb` `r3` (same layout as the real pad: LB = spin, LT = pen at
+                // buttons from `a` `b` `x` (microphone blow) `y` `lb` `lt` `rt` `rb` `r3` (same layout as the real pad: LB = spin, LT = pen at
                 // the cursor, A = confirm + DS A key, B = back + DS B key, Y = Menu, R3 = cursor
                 // mode); the game's hotspots feed the focus navigation. Gestures are edge-triggered
                 // (held = one gesture), like on the real pad.
@@ -232,6 +232,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         lever_up: held.contains(&"rt"),
                         lever_down: held.contains(&"lt"),
                         whistle: held.contains(&"rb"),
+                        blow: held.contains(&"x"),
                         ..Default::default()
                     };
                     let o = pad.frame(&i);
@@ -241,6 +242,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     if let (Some(cmd), Some(f)) = (o.train.as_ref(), opts.train.as_mut()) {
                         f(&mut nds, cmd);
                     }
+                    nds.set_mic_blow(o.blow);
                     match opts.pen.as_mut() {
                         Some(pen) => {
                             pen(&mut nds, o.touch);
