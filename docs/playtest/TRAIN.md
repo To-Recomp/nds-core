@@ -75,6 +75,12 @@ context above; `PadOutput::train: Option<TrainCmd { lever: i8, whistle: bool, sw
   rival's route with cyan arrows; the choice is therefore the player's (the pad only sets it, it does not solve the exam).
   Getting to the fork headless: warp to course 8 per above, answer "Yes." twice (tap (203,94)), A x30, then poke gear `actor+0x1fc = 3` every ~100 frames
   (the animal event forces gear 1) for ~1300 frames: "See how there's a fork in the tracks ahead?" tutorial dialogue (A to advance, "Yep." tap (203,94)).
+- **Top-screen map**: the pen drag does not only toggle the word, `0x020db534..0x020db53c` also calls `0x020fa900(actor + 0x10)`, which stores the branch into the rail
+  graph's junction node (node object byte `+0xe` goes 1 -> 3; node = `[grid + 0x3c*x + 4*y + 0x480]`, `grid = [[[0x027e0ce0]+0x34]+0x20]`, `(x, y)` = fork table entry `[sub+0x1c4]` of the
+  sub-object `actor + 0x10`). The top map's orange dotted route (and the lit rails) is drawn from that node; the 3D view and the HUD handle follow the actor word. A bare word write therefore
+  changed the bottom screen only. `train_switch::set` now calls `0x020fa900` through `debug_call9` after writing the word.
+  Evidence `train_switch_map.png` (exam course at the first fork, junction crop of the top screen after 40 frames: start (left branch), stylus drag to the right, pad right with the fix, word write only = the old
+  behaviour, route still on the left branch). Stylus and pad frames differ only by animation phase.
 - Implementation `crates/runtime/src/train_switch.rs`: `set()` finds the actor, requires state in {1,3} (otherwise false: no fork pending, the game would overwrite the
   choice with its default when the fork comes up), writes 1 (Right) or 3 (Left); the handle follows by itself.
 - Verified through the real pad mapper (`pad 3 0 -1.0 0` = stick left, headless on the dpad dump): state 1 -> 3, train takes the left branch; `pad 3 0 1.0 0` keeps 1.

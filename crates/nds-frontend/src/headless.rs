@@ -224,6 +224,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         confirm: a,
                         back: b,
                         menu_screen: !nds.touch_screen_is_3d(),
+                        banner: nds.touch_screen_is_banner(),
                         train: opts.train_active.as_ref().is_some_and(|f| f(&nds)),
                         message: opts.message_active.as_ref().is_some_and(|f| f(&nds)),
                         lever_up: held.contains(&"rt"),

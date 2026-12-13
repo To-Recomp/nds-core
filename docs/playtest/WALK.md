@@ -57,3 +57,11 @@ No analog speed (binary walk), no key for item use / boomerang paths / sword str
 No walking without the pen (the pad deliberately never fakes it). A game-level injection for the retail ROMs would need a `Bus` hook with
 guest-memory write access (the existing `Bus::trace` is read-only) at the same two spots; it was not done because the patched dumps already
 provide the mechanism and keep the layout (all addresses) identical.
+
+## Room-name banner (area / room title) must not stop the stick
+- Entering a room shows a banner of sprites over the live world (Hyrule Castle cave: `objpx` = 14337 for ~190 frames). `Nds::touch_screen_is_3d` counts >= 11000 px of sprites as a menu
+  / dialogue, so the pad mapper switched to cursor mode and no walk keys were pressed (headless `pad 10 0 0 1.0`: `keys=0x40` before the banner, `keys=0x0` with it, Link frozen for the whole banner;
+  the pen path was unaffected because it ignores the context).
+- `Nds::touch_screen_is_banner` (coverage in 11000..20000 px; dialogue boxes are 25k+) feeds `PadInput::banner`; when the only hotspot is the HUD Menu button and no message box is up the mapper
+  keeps the world context. Menus (own widgets), message boxes and dialogue-sized overlays are unchanged. Verified headless after entering the cave: `keys=0x40` throughout and Link's y goes 92 -> 89 -> 88 -> 84
+  while `objpx` is still 14337 (before the fix y stayed 94 for 175 frames).

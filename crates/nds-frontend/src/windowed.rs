@@ -121,7 +121,7 @@ impl App {
         let message = self.opts.message_active.as_ref().is_some_and(|f| f(&self.nds));
         self.pad.set_message(message);
         let train_ctx = self.opts.train_active.as_ref().is_some_and(|f| f(&self.nds));
-        let pad = self.pad.poll(!self.nds.touch_screen_is_3d(), train_ctx);
+        let pad = self.pad.poll(!self.nds.touch_screen_is_3d(), self.nds.touch_screen_is_banner(), train_ctx);
         let pad = if self.focused { pad } else { PadOutput::default() };
         self.pad_cursor = pad.cursor;
         self.focus = pad.focus;

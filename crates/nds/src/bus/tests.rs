@@ -1,6 +1,6 @@
 //! Bus-level unit tests (no leaf modules are constructed).
 
-use super::io::{obj_cover_px, TOUCH_OVERLAY_PX, TOUCH_STABLE_FRAMES};
+use super::io::{obj_cover_px, TOUCH_DIALOGUE_PX, TOUCH_OVERLAY_PX, TOUCH_STABLE_FRAMES};
 use super::*;
 use crate::BlockFn;
 use std::cell::RefCell;
@@ -643,6 +643,27 @@ fn touch_screen_3d_ends_under_a_big_sprite_overlay() {
         set_obj(&mut b, 2 + i, 0x0200, 0);
     }
     assert!(b.touch_screen_is_3d());
+}
+
+#[test]
+fn a_banner_sized_overlay_is_told_apart_from_a_dialogue_box() {
+    let mut b = bus_3d_on_touch_screen();
+    vblanks(&mut b, 10);
+    assert!(!b.touch_screen_is_banner(), "plain world");
+    // 8 x (64x32) = 16384 px: a banner
+    for i in 0..4u16 {
+        set_obj(&mut b, i as u32, 0x4000 | 120, 0xC000 | (i * 64));
+        set_obj(&mut b, 4 + i as u32, 0x4000 | 40, 0xC000 | (i * 64));
+    }
+    let px = b.touch_obj_cover_px();
+    assert!((TOUCH_OVERLAY_PX..TOUCH_DIALOGUE_PX).contains(&px), "{px}");
+    assert!(!b.touch_screen_is_3d() && b.touch_screen_is_banner());
+    // growing to a dialogue box is no banner any more
+    for i in 8..16u16 {
+        set_obj(&mut b, i as u32, 0x0000 | 100, 0xC000 | ((i - 8) * 32));
+    }
+    assert!(b.touch_obj_cover_px() >= TOUCH_DIALOGUE_PX);
+    assert!(!b.touch_screen_is_banner());
 }
 
 #[test]

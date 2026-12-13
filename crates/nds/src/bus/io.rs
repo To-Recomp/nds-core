@@ -455,6 +455,14 @@ impl Bus {
         self.touch3d_raw && self.touch3d_age >= TOUCH_STABLE_FRAMES && self.touch_obj_cover_px() < TOUCH_OVERLAY_PX
     }
 
+    /// The touch screen shows the 3D world under a medium-sized sprite overlay: an area / room-name banner (coverage between
+    /// `TOUCH_OVERLAY_PX` and `TOUCH_DIALOGUE_PX`), which `touch_screen_is_3d` counts as a menu. The pad treats it as the
+    /// world again unless the screen has widgets of its own (see `PadInput::banner`).
+    pub fn touch_screen_is_banner(&self) -> bool {
+        let px = self.touch_obj_cover_px();
+        self.touch3d_raw && self.touch3d_age >= TOUCH_STABLE_FRAMES && (TOUCH_OVERLAY_PX..TOUCH_DIALOGUE_PX).contains(&px)
+    }
+
     /// Called at each vblank: samples whether engine A shows its 3D layer on the touch screen and
     /// for how many vblanks that value has not changed.
     pub(crate) fn sample_touch_context(&mut self) {
@@ -890,6 +898,9 @@ pub const TOUCH_STABLE_FRAMES: u8 = 3;
 /// measured gameplay HUDs cover ~2.2-2.7k (train driving UI up to ~8.3k), menu bars 14k+, dialogue
 /// and choice boxes 25k+.
 pub const TOUCH_OVERLAY_PX: u32 = 11_000;
+/// Sprite coverage from which an overlay is a dialogue / choice box rather than a banner: the Spirit Tracks room-name
+/// banner covers 14.3k, dialogue boxes 25k+.
+pub const TOUCH_DIALOGUE_PX: u32 = 20_000;
 
 /// Pixels of the 256x192 screen covered by the (clipped) bounding boxes of the enabled OBJs in
 /// `oam` (128 entries of 8 bytes). Overlaps are counted once per sprite: a coarse measure of how

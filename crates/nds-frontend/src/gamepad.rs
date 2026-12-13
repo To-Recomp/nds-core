@@ -101,6 +101,9 @@ pub struct PadInput {
     pub train: bool,
     /// A message box is up (see [`MessageActiveFn`]).
     pub message: bool,
+    /// The touch screen shows the 3D world under a banner-sized sprite overlay (`Nds::touch_screen_is_banner`, e.g. the
+    /// room-name banner): with no widgets but the HUD Menu button and no message box up, that is still the world.
+    pub banner: bool,
     /// Raw train inputs (levels, edges are made by the mapper): RT = lever up, LT = lever down, RB = whistle.
     pub lever_up: bool,
     pub lever_down: bool,
@@ -347,11 +350,18 @@ impl PadMapper {
         // In the train context LT is the lever, not the pen.
         let pen_in = i.pen && !i.train;
 
+        // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
+        // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
+        let hud_only = self.hotspots.iter().all(crate::hotspot::is_menu_button);
+        // A room-name banner is a big sprite overlay on the live world: the HUD is still the only widget and no message
+        // box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons).
+        let banner = i.banner && !self.hotspots.is_empty() && hud_only && !i.message;
+        let menu_screen = i.menu_screen && !banner;
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
-        if i.menu_screen != self.menu_ctx {
+        if menu_screen != self.menu_ctx {
             self.ctx_frames += 1;
             if self.ctx_frames >= CONTEXT_DEBOUNCE_FRAMES {
-                self.menu_ctx = i.menu_screen;
+                self.menu_ctx = menu_screen;
                 self.moved = false;
                 self.ctx_frames = 0;
             }
@@ -372,9 +382,6 @@ impl PadMapper {
                 walk_keys = dir_keys(quantise8((d.0, -d.1)));
             }
         }
-        // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
-        // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
-        let hud_only = self.hotspots.iter().all(crate::hotspot::is_menu_button);
         let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only && !i.message;
         if nav_active {
             self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
@@ -712,7 +719,7 @@ impl Gamepad {
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
-    pub fn poll(&mut self, menu_screen: bool, train: bool) -> PadOutput {
+    pub fn poll(&mut self, menu_screen: bool, banner: bool, train: bool) -> PadOutput {
         use gilrs::{Axis, Button, EventType};
         let Some(g) = self.gilrs.as_mut() else { return PadOutput::default() };
         while let Some(ev) = g.next_event() {
@@ -767,6 +774,7 @@ impl Gamepad {
         i.menu_screen = menu_screen;
         i.train = train;
         i.message = self.message;
+        i.banner = banner;
         self.mapper.frame(&i)
     }
 }
@@ -1074,6 +1082,25 @@ mod tests {
         run(&mut m, PadInput { menu_screen: true, ..Default::default() }, 20);
         let pts = click_path(&mut m, PadInput { confirm: true, ..Default::default() });
         assert!(!pts.is_empty());
+    }
+
+    #[test]
+    fn a_banner_over_the_world_keeps_the_walk_keys_but_a_dialogue_or_menu_does_not() {
+        let hud = [Hotspot::new(0, 167, 52, 191)];
+        let banner = PadInput { menu_screen: true, banner: true, walk: (0.0, 1.0), ..Default::default() };
+        let mut m = walker();
+        m.set_hotspots(&hud);
+        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, KEY_UP, "walks under the banner");
+        // A message box on top of it is a dialogue.
+        assert_eq!(run(&mut m, PadInput { message: true, ..banner }, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
+        // Widgets of its own: a menu.
+        let mut m = walker();
+        m.set_hotspots(&menu_spots());
+        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
+        // Not banner-sized (dialogue box): menu context as before.
+        let mut m = walker();
+        m.set_hotspots(&hud);
+        assert_eq!(run(&mut m, PadInput { banner: false, ..banner }, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
     }
 
     #[test]

@@ -126,6 +126,11 @@ impl Nds {
         self.bus.touch_screen_is_3d()
     }
 
+    /// See `Bus::touch_screen_is_banner`.
+    pub fn touch_screen_is_banner(&self) -> bool {
+        self.bus.touch_screen_is_banner()
+    }
+
     /// Save data if modified since last call.
     pub fn take_save(&mut self) -> Option<Vec<u8>> {
         self.bus.take_save()
