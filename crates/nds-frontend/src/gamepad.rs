@@ -444,7 +444,10 @@ impl PadMapper {
         self.arrow_dir = want;
         let menu_pos = self.menu_position();
         let mut activate = None;
-        let dialogue_keys = self.profile.dialogue_keys && (self.menu_ctx || i.message) && !self.forced && !nav_active && !self.moved;
+        // A message box the game reports (MessageActiveFn) is advanced with the game's own A / B keys whatever the profile
+        // and wherever the free cursor is; without that probe a profile may still send the keys to any menu-context
+        // screen that has no widgets of its own (ST).
+        let dialogue_keys = (i.message || (self.profile.dialogue_keys && self.menu_ctx && !self.moved)) && !self.forced && !nav_active;
         let started = if p_menu {
             match self.menu_hotspot().filter(|h| h.id != 0) {
                 Some(h) => {
@@ -1127,6 +1130,29 @@ mod tests {
         assert_eq!(o.keys & KEY_B, KEY_B);
         // The message went away: the focus is re-acquired.
         assert!(nav(&mut m, PadInput::default()).focus.is_some());
+    }
+
+    #[test]
+    fn a_reported_message_box_is_advanced_by_the_keys_wherever_the_cursor_is_without_the_profile_flag() {
+        // PH profile: no blanket dialogue keys, only the message probe.
+        let mut m = PadMapper::new(PadProfile::default());
+        m.set_hotspots(&[Hotspot::new(0, 167, 52, 191)]);
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        // The free cursor was moved far from the box.
+        run(&mut m, PadInput { menu_screen: true, cursor: (1.0, 0.0), ..Default::default() }, 5);
+        let up = PadInput { menu_screen: true, message: true, ..Default::default() };
+        let o = m.frame(&PadInput { confirm: true, keys: KEY_A, ..up });
+        assert_eq!((o.touch, o.activate), (None, None));
+        assert_eq!(o.keys & KEY_A, KEY_A);
+        assert!(run(&mut m, up, 30).touch.is_none(), "no pen tap follows");
+        // Without a reported message and without the profile flag, A still taps the text box (unknown screens).
+        let mut m = PadMapper::new(PadProfile::default());
+        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        let mut pts: Vec<_> = m.frame(&PadInput { menu_screen: true, confirm: true, ..Default::default() }).touch.into_iter().collect();
+        for _ in 0..20 {
+            pts.extend(m.frame(&PadInput { menu_screen: true, ..Default::default() }).touch);
+        }
+        assert!(!pts.is_empty());
     }
 
     #[test]

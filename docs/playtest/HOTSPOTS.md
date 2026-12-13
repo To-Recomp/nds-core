@@ -52,7 +52,7 @@ preceded by 4 pen-up frames; a stroke from pen-up starts at once, also while a w
 the free cursor is used.
 Dialogue boxes: while a dialogue is up the touch screen is a "menu" (3D world gone) and the HUD's Menu button widget stays alive (ST; PH has
 no hotspot at all). A screen whose only hotspots are the Menu button (`PadProfile::menu`) is NOT navigated by focus: A taps the text box
-(128,150; works in both games, PH y 130..190, ST y 111..172) and the DS A key is withheld (no double advance). Once the free cursor was moved
+(128,150) only when the game reports no message box (PH / ST both report their boxes now and get the A / B keys, see ACTIVATE.md) and the DS A key is withheld then (no double advance). Once the free cursor was moved
 A clicks the cursor instead. Before this, A clicked the focused Menu button (opened the Menu over the dialogue) and masked the DS A key.
 Spin: the circle is centred on Link's screen position when the game crate supplies it (`WindowOpts::link` / `HeadlessOpts::link`, PH:
 `crates/runtime/src/link.rs`, see SPIN.md), else on the screen centre; it ignores the free cursor.

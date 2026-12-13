@@ -49,8 +49,25 @@ gestures (the spin circle, slashes). Everything else is activated in the game's 
   runtime records `(this, frame)` from the trace and reports "message up" when it ran within 3 frames and no choice list is alive (a Yes/No prompt is
   also drawn in a message box; its rows keep the focus). The state byte `this+0x10` is NOT usable (0 while "Save complete." waits).
 - Mapper: with `message` up, focus navigation is off (no outline, A/B not captured as focus clicks) and, with `PadProfile::dialogue_keys` (ST), A/B are
-  forwarded as DS keys. When the box disappears the focus is re-acquired. PH leaves `message_active` unset (its text boxes are still tapped).
+  forwarded as DS keys. When the box disappears the focus is re-acquired. PH reports its boxes too (below).
 - Verified headless: name entry -> Yes / right-handed -> "Saving..." then "Save complete." over the live keyboard: `focus=None` for the whole box,
   A gives `keys=0x1, touch=None, activate=None` (no key clicked) and the game continues to Select File; the focus is back on the keyboard
   / prompt rows when no box is up. Gap: on the frames between a prompt closing and the next box opening nothing is up yet, so a press there still
   hits the focused element.
+
+## Phantom Hourglass dialogue boxes and choice prompts (pen-free)
+- PH's text window class (vtable base `0x02057d8c`, subclass for choice prompts overrides slot 0 at `0x0203cc24`) has the per-frame update in vtable slot 0, `0x02038efc(this)`: it runs about every
+  other frame while a box is printing / waiting / turning the page and not at all otherwise (found by diffing the block-entry sets of a "Welcome, shopper!" box against the same room without a box; 29 calls in 60
+  frames with the box, 0 without). The runtime (`tetra-rapt-recomp/crates/runtime/src/hotspots.rs`) records `(this, frame)` and reports "message up" when it ran within 3 frames and no choice row was updated lately,
+  exactly like ST (`MessageActiveFn`).
+- The game takes the DS A key for a plain box natively (A advances / closes it; it ignores the D-pad and A for choice rows, which are touch widgets). The mapper therefore forwards A / B as keys whenever
+  `PadInput::message` is up, whatever the profile flag and wherever the free cursor is (before, a moved cursor made A click the cursor instead). The old pen tap on the text box remains only for
+  menu-context screens that report no message and have no widgets (e.g. the title screen).
+- Choice rows (vtable `0x020e8958`, widget update `0x020d0610`, state byte `+0xd`: 1 idle, 2 pressed, 4 held, 8 clicked): the prompt loop (`0x0203cc24`) updates the 4 rows and, for a row whose update returns state 8,
+  stores the answer (`0x0203bd48(this, row index)` -> `this+0x576`). The row reaches 8 when the pen state struct (`0x027e0d78`: `+0xc` touching, `+0x10/+0x14` down position, `+0x24/+0x28` release position,
+  `+0x34` flags 5 = down edge / 2 = release edge) shows a press and a release inside it. Row hotspots carry id = widget address; `ActivateFn` queues 4 steps of `EntryWrite`s on that struct, each fired at the entry of that
+  row's own update (`r0 = row`), then waits for the row's next update: down edge, two held frames, release. It is a replay of the pen state inside the game, the touch controller and the screen are never touched
+  (headless `touch=None` throughout). Calling `0x0203bd48` directly was not tried (its sound call stalls the game when made between frames in ST).
+- Verified headless on a copy of the user's save (Mercay, shop NPC): cursor sent to the top of the screen with the right stick, A on "Welcome, shopper! ..." -> `keys=0x1 touch=None`, the shop opens (without A it
+  stays); Menu -> Save -> "Save your progress?": A on the focused Yes -> `activate=0x21b24e8 touch=None keys=0x0`, "Saving..."; B -> `activate=0x21b24d8` (No), the prompt closes without saving.
+- Not covered: other PH touch screens (menu bar, shops, sea chart, item menus) still have no direct activation (id 0 = pen tap on the focused hotspot).
