@@ -687,3 +687,23 @@ fn entry_writes_fire_once_at_the_matching_entry_and_expire() {
     assert_eq!(b.read32(A9, 0x0200_0104), 0, "expired entries never fire");
     assert!(b.entry_writes.is_empty());
 }
+
+#[test]
+fn queued_entry_writes_fire_oldest_first_so_the_newest_value_wins() {
+    // The pad's pen queues a sample (x, y, touching, flags) per frame; the game polls every other frame, so two samples wait for
+    // one entry. The newer sample must win on every field (a scrambled order mixed the old y with the new x).
+    let mut r = [0u32; 16];
+    r[0] = 1;
+    let mut b = bus();
+    b.cycles = 10;
+    for frame in 0..3u32 {
+        for field in 0..4u32 {
+            b.entry_writes.push(EntryWrite { cpu: A9, pc: 0x0200_3000, r0: None, addr_reg: None, half: false, addr: 0x0200_0200 + 4 * field, value: 100 * (frame + 1) + field, until: 1000 });
+        }
+    }
+    b.run_entry_writes(A9, 0x0200_3000, &r);
+    for field in 0..4u32 {
+        assert_eq!(b.read32(A9, 0x0200_0200 + 4 * field), 300 + field, "field {field}");
+    }
+    assert!(b.entry_writes.is_empty());
+}

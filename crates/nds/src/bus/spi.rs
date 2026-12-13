@@ -65,6 +65,10 @@ pub fn make_firmware() -> Vec<u8> {
     fw
 }
 
+/// Peak deviation (12-bit ADC units, mid level 0x800) of the host "blow" signal: 0x7F0 gives the 8-bit samples 0xFF / 0x01, the loudest
+/// swing the games' 8-bit microphone buffer holds.
+pub const MIC_BLOW_AMPLITUDE: i32 = 0x7F0;
+
 pub struct Spi {
     pub cnt: u16,
     pub data: u8,
@@ -81,7 +85,7 @@ pub struct Spi {
     pub touch: Option<(u8, u8)>,
     /// Host-side "blow into the microphone": the mic ADC then returns loud noise instead of silence.
     pub mic_blow: bool,
-    mic_lfsr: u32,
+    mic_phase: u32,
     /// Number of X/Y conversions started by the ARM7 (debug statistics).
     pub touch_samples: u64,
 }
@@ -103,7 +107,7 @@ impl Spi {
             ts_shift: 0,
             touch: None,
             mic_blow: false,
-            mic_lfsr: 0x1234_5678,
+            mic_phase: 0,
             touch_samples: 0,
         }
     }
@@ -224,12 +228,12 @@ impl Spi {
             if !self.mic_blow {
                 return 0x800;
             }
-            let mut x = self.mic_lfsr;
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            self.mic_lfsr = x;
-            return (0x800 + (x % 0xE00) as i32 - 0x700) as u16;
+            // Full-scale square wave about the mid level (8 conversions up, 8 down): continuous, no gaps, no randomness.
+            // The games take the mean square of the last 128 8-bit samples about 0x80 and blow out flames above 3000
+            // (PH / ST `0x020d863c`); this gives about 16000, the former +-0x700 noise only about 4200.
+            self.mic_phase = self.mic_phase.wrapping_add(1);
+            let sign = if self.mic_phase & 8 == 0 { 1 } else { -1 };
+            return (0x800 + sign * MIC_BLOW_AMPLITUDE) as u16;
         }
         match (ch, self.touch) {
             (1, Some((_, y))) => 0x100 + 18 * y as u16,
@@ -556,11 +560,29 @@ mod tests {
             lo = lo.min(v);
             hi = hi.max(v);
         }
-        assert!(hi - lo > 0x800, "range {lo:#x}..{hi:#x}");
-        assert!(lo < 0x800 && hi > 0x800);
         s.mic_blow = false;
         let r = spi_xfer(&mut s, 2, &[0xE4, 0x00, 0x00]);
         assert_eq!(((r[1] as u16) << 5) | (r[2] as u16 >> 3), 0x800);
+    }
+
+    #[test]
+    fn blow_is_a_continuous_square_wave_far_above_the_games_threshold() {
+        let mut s = Spi::new();
+        s.mic_blow = true;
+        // Eight bit samples as the games record them (ADC >> 4), 256 conversions with the button held.
+        let samples: Vec<i32> = (0..256)
+            .map(|_| {
+                let r = spi_xfer(&mut s, 2, &[0xE4, 0x00, 0x00]);
+                let v = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
+                (v >> 4) as i32
+            })
+            .collect();
+        let flips = samples.windows(2).filter(|w| (w[0] > 0x80) != (w[1] > 0x80)).count();
+        assert!(flips >= 30, "runs of eight, never silent: {flips} changes");
+        assert!(samples.iter().all(|&v| v == 0xFF || v == 0x01), "full scale only");
+        // The games' level: mean square of the last 128 samples about 0x80, a flame blows out above 3000.
+        let level: i32 = samples[128..].iter().map(|v| (v - 0x80) * (v - 0x80)).sum::<i32>() / 128;
+        assert!(level > 12000, "{level}");
     }
 
     fn rtc_send(rtc: &mut Rtc, byte: u8, msb_first: bool) {

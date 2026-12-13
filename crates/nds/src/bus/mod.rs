@@ -569,7 +569,8 @@ impl Bus {
     }
 
     #[inline]
-    /// Fires the pending [`EntryWrite`]s matching `pc` / `r0` and drops the expired ones.
+    /// Fires the pending [`EntryWrite`]s matching `pc` / `r0` and drops the expired ones. The queue keeps its order, so writes to one
+    /// address fire oldest first and the newest value wins.
     pub fn run_entry_writes(&mut self, cpu: CpuId, pc: u32, r: &[u32; 16]) {
         let r0 = r[0];
         let now = self.cycles;
@@ -577,9 +578,9 @@ impl Bus {
         while i < self.entry_writes.len() {
             let e = self.entry_writes[i];
             if now > e.until {
-                self.entry_writes.swap_remove(i);
+                self.entry_writes.remove(i);
             } else if e.cpu as u8 == cpu as u8 && e.pc == pc && e.r0.map_or(true, |x| x == r0) {
-                self.entry_writes.swap_remove(i);
+                self.entry_writes.remove(i);
                 let addr = e.addr.wrapping_add(e.addr_reg.map_or(0, |n| r[n & 15]));
                 if e.half {
                     self.write16(cpu, addr, e.value as u16);
