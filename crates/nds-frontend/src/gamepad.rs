@@ -41,6 +41,8 @@ const SPIN_TURNS: f32 = 1.15;
 const SPIN_EDGE: f32 = 22.0;
 /// A change of screen context must last this many frames before it is taken into account.
 const CONTEXT_DEBOUNCE_FRAMES: u32 = 10;
+/// Frames the touch screen must look like the world again before the pad leaves menu mode.
+const CONTEXT_EXIT_FRAMES: u32 = 3;
 /// Frames of a tap (menu / click gesture).
 const TAP_FRAMES: u32 = 8;
 /// Games sample the touch screen every few frames and ignore shorter pen-downs.
@@ -368,13 +370,21 @@ impl PadMapper {
         // message box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons). The Menu button is
         // not required: the game hides it while Link walks under it, which must not drop the walk keys for a second.
         let banner = i.banner && hud_only && !i.message;
-        let menu_screen = (i.menu_screen && !banner) || self.hotspots.iter().any(|h| h.modal);
+        // A modal widget (PH menu bar) keeps the world a menu while the bar is up; the HUD Menu button the game keeps listing
+        // as the same widget class after the bar closed is not a bar: with only that button left the world is back.
+        let menu_screen = (i.menu_screen && !banner) || (!hud_only && self.hotspots.iter().any(|h| h.modal));
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
         if menu_screen != self.menu_ctx {
             self.ctx_frames += 1;
-            if self.ctx_frames >= CONTEXT_DEBOUNCE_FRAMES {
+            // Back into the world is quick (the stick must walk, not move a stylus), into a menu is debounced.
+            let need = if menu_screen { CONTEXT_DEBOUNCE_FRAMES } else { CONTEXT_EXIT_FRAMES };
+            if self.ctx_frames >= need {
                 self.menu_ctx = menu_screen;
                 self.moved = false;
+                if !menu_screen {
+                    // Back in the world: the menu's crosshair goes with it.
+                    self.visible = 0;
+                }
                 self.ctx_frames = 0;
             }
         } else {
@@ -1166,6 +1176,20 @@ mod tests {
         let o = m.frame(&PadInput { confirm: true, ..Default::default() });
         assert_eq!(o.touch, None);
         assert!(o.activate.is_some());
+    }
+
+    #[test]
+    fn the_menu_button_left_after_the_bar_closed_does_not_keep_the_cursor_mode() {
+        let mut m = walker();
+        let bar: Vec<Hotspot> = vec![Hotspot::new(0, 162, 18, 191).with_modal().with_id(6), Hotspot::new(24, 167, 63, 191).with_modal().with_id(7), Hotspot::new(102, 162, 138, 191).with_modal().with_id(8)];
+        m.set_hotspots(&bar);
+        run(&mut m, PadInput::default(), CONTEXT_DEBOUNCE_FRAMES as usize + 1);
+        assert!(m.frame(&PadInput::default()).focus.is_some());
+        // The bar is gone; the game lists its HUD Menu button, still a modal-class widget.
+        m.set_hotspots(&[Hotspot::new(0, 165, 56, 191).with_modal().with_id(9)]);
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 2);
+        assert_eq!((o.keys & DPAD, o.touch, o.focus), (KEY_RIGHT, None, None));
+        assert_eq!(o.cursor, None, "no stylus cursor");
     }
 
     #[test]

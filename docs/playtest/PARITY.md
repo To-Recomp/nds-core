@@ -64,3 +64,11 @@ Symptom: Link walked toward a point of the screen with no input, at the end of a
 and the game ignored it on the dialogue). Trace (Link's house NPC, A mashed): 40 frames of `touch=Some((128,150))` with `message=false`, Link 148 -> 82; after the fix 0 pen frames, Link stays.
 Fix (`gamepad.rs`): `PadMapper::quiet` counts frames since the last world frame, message box or widget (`QUIET_FRAMES` = 180); while it is within that window on a menu-looking screen whose cursor was not moved, A / B are the game's keys
 (no tap). The text-box tap stays for a screen the player never left a world / dialogue for (title screen). Chest opening was not reproduced (no reachable chest); the same screen state (no message, menu-looking touch screen) is covered by the rule.
+
+### PH menu bar closed, stick took the stylus (second regression)
+Repro (user's 21:04 save, headless: the dream intro plays, A skips it, Link stands in front of a hut in Mercay at (128,94)): Y opens the bar, B closes it, hold the stick: `keys=0x0`, the cursor crosshair slides across the screen, Link never walks.
+Cause: after the bar closed the game keeps listing its HUD Menu button `(0,165)-(56,191)` as the same widget class as the bar (`MENU_BAR_VT`), which `hotspots.rs` flags `modal`; `modal` forced the mapper's menu context for good, so the stick drove the free cursor (pen).
+ST has no modal widgets, which is why it worked.
+Fix (`gamepad.rs`, no per-game code): a modal widget only keeps the menu context while something other than the HUD Menu button is listed (`!hud_only`); leaving the menu for the world needs 3 frames of world (`CONTEXT_EXIT_FRAMES`, entering a menu keeps the 10 frame debounce) and clears the menu crosshair.
+Test: `the_menu_button_left_after_the_bar_closed_does_not_keep_the_cursor_mode`. Trace after the fix: bar closed -> stick gives `keys=0x10`, `touch=None`, no cursor after the 3 frame exit; ST same trace: `keys=0x10` straight away, `touch=None`.
+Remaining difference: while the bar slides out (about 20 frames, its widgets are still listed) the stick moves the bar focus in both games; headless `hotspots` now prints `modal`.

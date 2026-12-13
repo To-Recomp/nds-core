@@ -278,7 +278,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             ["hotspots"] => {
                 let l: Vec<String> = spots
                     .iter()
-                    .map(|h| format!("{},{},{},{}{}{}", h.x0, h.y0, h.x1, h.y1, if h.back { ",back" } else { "" }, if h.id != 0 { format!(",id={:x}", h.id) } else { String::new() }))
+                    .map(|h| format!("{},{},{},{}{}{}{}", h.x0, h.y0, h.x1, h.y1, if h.back { ",back" } else { "" }, if h.modal { ",modal" } else { "" }, if h.id != 0 { format!(",id={:x}", h.id) } else { String::new() }))
                     .collect();
                 println!("{}", l.join(" "));
             }
