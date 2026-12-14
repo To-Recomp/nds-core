@@ -13,6 +13,14 @@
   `actor+0x2a == 0` or `0x020c1b9c(actor, 0)`; and the level above 3000. Then the update runs `0x020c1bc0` / `0x020c3120` (set its event flag, remove the actor).
 - Measured (headless, no poke of the detector, a natural `ACOV` actor in the room of area word 16 at its entrance, counter 1): X held -> level 16129 on every frame, 0 on release. Old feed: 3546..4877.
 
+## End-to-end proof through the real path (no poke)
+- The `ACOV` actor is the voice call ("Are you just going to leave without calling out? ... say something into the Mic!"): in area 16 (Isle with the lost sign at world (6.4, 1.6, 18.6)) standing in its zone and holding X (blow) makes Link shout, the game shows the "HEY!" box
+  and the counter drops to 0 (actor consumed). Level 16129 every frame while held. This is the whole chain: feed -> ARM7 sampling -> ring buffer -> `0x020d863c` -> actor check -> game event. It is NOT the flame class.
+
+## Flames are a different class
+- The Isle of Ember door (user's "NDS" file, world ~(8, 2.8, 4.3), two lit pedestal braziers beside a stone door) loads overlay 20; none of the overlays that raise the mic counter is loaded there (only overlay 14 which holds `ACOV`, and no `ACOV` actor
+  exists in that room: counter 0, no read of the ring or of the level while X is held for 80 frames in front of the braziers). The text that asks the player to blow out flames ("Blow out the flames to illuminate the path ahead", Spirit of Power) belongs to the temple itself.
+- Mic-counter classes by overlay: 14 `ACOV` (voice call), 21 `VSLP`, 25 `1SBC` (area 41, counter 1 at load), 28 (blow accumulator: threshold counter, area 19/20/22-26), 31, 10. Areas where the overlay is loaded: 28 in areas 19,20,22,23,25,26; 21 in area 30 and 12(?); 25 in area 41.
+
 ## Not verified
-- An actual flame going out. The torches by the Isle of Ember door (the user's file "NDS": two lit braziers beside a stone door, a red fire creature after A) are not `ACOV` actors (counter stays 0 beside them: blowing does nothing there by design). The only `ACOV` actor reached
-  (area 16, entrance) fails the zone gate until Link stands in its zone, and the cut scene that starts there removes the actor. Whatever flame the user could not blow out must satisfy the gates above; the likely culprit in real play is the zone gate (stand next to the flame), not the signal.
+- A flame going out. The flame/brazier class has not been identified: reaching it needs the temple rooms, not the cave entrance braziers.
