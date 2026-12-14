@@ -68,6 +68,8 @@ pub fn make_firmware() -> Vec<u8> {
 /// Peak deviation (12-bit ADC units, mid level 0x800) of the host "blow" signal: 0x7F0 gives the 8-bit samples 0xFF / 0x01, the loudest
 /// swing the games' 8-bit microphone buffer holds.
 pub const MIC_BLOW_AMPLITUDE: i32 = 0x7F0;
+/// Peak of the white blow noise before clipping (12-bit ADC units): twice the converter's range, so about half the samples sit on a rail.
+const MIC_BLOW_EXCITATION: i32 = 4000;
 
 pub struct Spi {
     pub cnt: u16,
@@ -85,7 +87,8 @@ pub struct Spi {
     pub touch: Option<(u8, u8)>,
     /// Host-side "blow into the microphone": the mic ADC then returns loud noise instead of silence.
     pub mic_blow: bool,
-    mic_phase: u32,
+    /// Blow noise generator (xorshift32).
+    mic_rng: u32,
     /// Number of X/Y conversions started by the ARM7 (debug statistics).
     pub touch_samples: u64,
 }
@@ -107,7 +110,7 @@ impl Spi {
             ts_shift: 0,
             touch: None,
             mic_blow: false,
-            mic_phase: 0,
+            mic_rng: 0x2545_F491,
             touch_samples: 0,
         }
     }
@@ -228,12 +231,18 @@ impl Spi {
             if !self.mic_blow {
                 return 0x800;
             }
-            // Full-scale square wave about the mid level (8 conversions up, 8 down): continuous, no gaps, no randomness.
-            // The games take the mean square of the last 128 8-bit samples about 0x80 and blow out flames above 3000
-            // (PH / ST `0x020d863c`); this gives about 16000, the former +-0x700 noise only about 4200.
-            self.mic_phase = self.mic_phase.wrapping_add(1);
-            let sign = if self.mic_phase & 8 == 0 { 1 } else { -1 };
-            return (0x800 + sign * MIC_BLOW_AMPLITUDE) as u16;
+            // Loud, heavily clipped white noise: what a real breath on the capsule records. Two consumers must accept it:
+            //  * the games' level (mean square of the last 128 8-bit samples about 0x80, a flame/call fires above 3000), and
+            //  * the SDK blow classifier (`0x02015740` in PH, run every frame): it counts rising crossings of the mid level over the 1 KB ring
+            //    and the spread of their spacing, so a periodic square wave is rejected ("not a blow") and weak or low-passed noise only gives a
+            //    partial strength; clipped white noise reads as the maximum (255) in every 1 KB window (checked against the game's own classifier).
+            let mut x = self.mic_rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.mic_rng = x;
+            let y = (((x & 0xFFFF) as i32 - 0x8000) * MIC_BLOW_EXCITATION) >> 15;
+            return (0x800 + y.clamp(-MIC_BLOW_AMPLITUDE, MIC_BLOW_AMPLITUDE)) as u16;
         }
         match (ch, self.touch) {
             (1, Some((_, y))) => 0x100 + 18 * y as u16,
@@ -566,23 +575,38 @@ mod tests {
     }
 
     #[test]
-    fn blow_is_a_continuous_square_wave_far_above_the_games_threshold() {
+    fn blow_is_clipped_noise_the_games_accept_as_a_blow() {
         let mut s = Spi::new();
         s.mic_blow = true;
-        // Eight bit samples as the games record them (ADC >> 4), 256 conversions with the button held.
-        let samples: Vec<i32> = (0..256)
+        // Eight bit samples as the games record them (ADC >> 4): a 1 KB ring with the button held.
+        let samples: Vec<i32> = (0..1024)
             .map(|_| {
                 let r = spi_xfer(&mut s, 2, &[0xE4, 0x00, 0x00]);
                 let v = ((r[1] as u16) << 5) | (r[2] as u16 >> 3);
                 (v >> 4) as i32
             })
             .collect();
-        let flips = samples.windows(2).filter(|w| (w[0] > 0x80) != (w[1] > 0x80)).count();
-        assert!(flips >= 30, "runs of eight, never silent: {flips} changes");
-        assert!(samples.iter().all(|&v| v == 0xFF || v == 0x01), "full scale only");
-        // The games' level: mean square of the last 128 samples about 0x80, a flame blows out above 3000.
-        let level: i32 = samples[128..].iter().map(|v| (v - 0x80) * (v - 0x80)).sum::<i32>() / 128;
-        assert!(level > 12000, "{level}");
+        // Rising crossings of the mid level, as the SDK classifier counts them (about a quarter of the samples for white noise).
+        let rising = samples.windows(2).filter(|w| w[0] <= 0x80 && w[1] > 0x80).count();
+        assert!((200..=320).contains(&rising), "rising crossings {rising}");
+        // Aperiodic: the spacing of the crossings is not one repeated value (a square wave is).
+        let mut gaps = std::collections::BTreeSet::new();
+        let mut last = None;
+        for (i, w) in samples.windows(2).enumerate() {
+            if w[0] <= 0x80 && w[1] > 0x80 {
+                if let Some(l) = last {
+                    gaps.insert(i - l);
+                }
+                last = Some(i);
+            }
+        }
+        assert!(gaps.len() >= 5, "{gaps:?}");
+        // Clipped: the loudest samples reach full scale, and the games' level (mean square of 128 samples about 0x80) is far above 3000.
+        assert!(samples.iter().any(|&v| v == 0xFF) && samples.iter().any(|&v| v == 0x01));
+        for win in samples.windows(128).step_by(64) {
+            let level: i32 = win.iter().map(|v| (v - 0x80) * (v - 0x80)).sum::<i32>() / 128;
+            assert!(level > 5000, "{level}");
+        }
     }
 
     fn rtc_send(rtc: &mut Rtc, byte: u8, msb_first: bool) {

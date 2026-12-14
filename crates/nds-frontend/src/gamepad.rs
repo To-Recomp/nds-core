@@ -871,6 +871,26 @@ mod tests {
         assert_eq!((o.keys, o.blow, o.touch), (KEY_A | KEY_START, true, None));
     }
 
+    #[test]
+    fn blow_survives_every_context_and_the_walking_stick() {
+        // X is only the microphone: walking (to face a candle), menus, messages and the train never swallow or move it.
+        let base = PadInput { blow: true, walk: (-1.0, 0.2), ..Default::default() };
+        for i in [
+            base.clone(),
+            PadInput { menu_screen: true, ..base.clone() },
+            PadInput { message: true, ..base.clone() },
+            PadInput { banner: true, ..base.clone() },
+            PadInput { train: true, ..base.clone() },
+        ] {
+            let mut m = PadMapper::new(PadProfile { walk_keys: true, ..PadProfile::default() });
+            assert!(m.frame(&i).blow, "{i:?}");
+        }
+        // Releasing X releases the blow on the very next frame.
+        let mut m = PadMapper::default();
+        assert!(m.frame(&PadInput { blow: true, ..Default::default() }).blow);
+        assert!(!m.frame(&PadInput::default()).blow);
+    }
+
     fn walker() -> PadMapper {
         PadMapper::new(PadProfile { walk_keys: true, ..PadProfile::default() })
     }
