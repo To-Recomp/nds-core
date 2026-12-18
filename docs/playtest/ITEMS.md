@@ -33,7 +33,7 @@ Tests: `hud_item_buttons_never_take_the_stick`. Not reproduced: the item-get cut
 ## 2. RT = use the equipped item (hold to draw, release to throw)
 RT (on foot, in the world, not while LT's free pen is down) runs `item::driver`, a sequence of in-game pen samples:
 1. press: tap the HUD icon (found from the game's widget, fallback `(241,14)`) unless the mode word `M+0x200` already says the tool is out; wait until it is non-zero (45 frame limit, then the sequence is abandoned);
-2. while RT is HELD (`ItemCmd::held`, a level) the item's pen follows the right stick: `ItemCmd::delta` is exactly the free cursor's step (same dead zone, speed 9 px/frame at full tilt, `tilt^1.5`), added to the pen position, clamped to the screen.
+2. while RT is HELD (`ItemCmd::held`, a level) the item's pen follows the right stick: `ItemCmd::delta` uses the free cursor's dead zone and response (`tilt^1.5`) at half its speed (`ITEM_PEN_SPEED` = 4.5 px/frame at full tilt, was 9: the user found 9 too fast to draw a path), added to the pen position, clamped to the screen.
    Start: Link's projected position for the path items (boomerang 2, bombchu 7: the line starts at him; pen down at once, so the game draws its yellow line while the stick moves); for the others (bow 5: pen down and moving = aiming;
    bombs 4, shovel 3, hookshot 6, hammer 8: pen UP while moving, only the cursor overlay shows the spot) 42 px in front of Link;
 3. RT released: path items and the bow lift the pen (the game throws / shoots along what was drawn); tap items tap at the final pen position (9 frames). The window cursor overlay shows the item pen while steering (`ItemFn` returns it; headless prints `itempen=`).

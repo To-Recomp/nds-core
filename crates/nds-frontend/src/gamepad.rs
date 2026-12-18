@@ -32,6 +32,9 @@ const CURSOR_DEADZONE: f32 = 0.20;
 /// small tilts stay precise while a full tilt crosses the screen in about half a second.
 const CURSOR_SPEED: f32 = 9.0;
 const CURSOR_EXPONENT: f32 = 1.5;
+/// Pen speed while drawing an item path (RT held), at full tilt, in pixels per frame: slower than the free cursor so a boomerang line is
+/// controllable (the user found the free-cursor speed too fast for drawing).
+const ITEM_PEN_SPEED: f32 = 4.5;
 /// Spin attack gesture: a circle of this radius (pixels), drawn in `SPIN_FRAMES` frames over
 /// `SPIN_TURNS` turns (a bit more than one so the game sees the loop close).
 const SPIN_RADIUS: f32 = 36.0;
@@ -675,7 +678,7 @@ impl PadMapper {
             swap: if in_world && rb && !self.item_prev[1] { if i.alt { -1 } else { 1 } } else { 0 },
             held: rt,
             delta: radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| {
-                let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
+                let s = ITEM_PEN_SPEED * m.powf(CURSOR_EXPONENT);
                 (d.0 * s, -d.1 * s)
             }),
         };
@@ -1331,20 +1334,20 @@ mod tests {
     }
 
     #[test]
-    fn the_item_pen_delta_is_the_free_cursor_step_of_the_right_stick() {
+    fn the_item_pen_delta_is_a_slower_step_than_the_free_cursor_of_the_right_stick() {
         let mut m = walker();
         assert_eq!(m.frame(&PadInput::default()).item.delta, (0.0, 0.0));
         assert_eq!(m.frame(&PadInput { cursor: (0.1, 0.1), ..Default::default() }).item.delta, (0.0, 0.0));
-        // Full tilt up: CURSOR_SPEED pixels toward the top of the screen (y down: negative).
+        // Full tilt up: ITEM_PEN_SPEED pixels toward the top of the screen (y down: negative).
         let d = m.frame(&PadInput { cursor: (0.0, 1.0), ..Default::default() }).item.delta;
-        assert!(d.0.abs() < 1e-5 && (d.1 + CURSOR_SPEED).abs() < 1e-4, "{d:?}");
+        assert!(d.0.abs() < 1e-5 && (d.1 + ITEM_PEN_SPEED).abs() < 1e-4, "{d:?}");
         let d = m.frame(&PadInput { cursor: (0.6, 0.0), ..Default::default() }).item.delta;
-        assert!(d.0 > 0.0 && d.0 < CURSOR_SPEED && d.1 == 0.0, "{d:?}");
-        // The cursor really moves by the same step.
+        assert!(d.0 > 0.0 && d.0 < ITEM_PEN_SPEED && d.1 == 0.0, "{d:?}");
+        // Same dead zone and response curve as the free cursor, at ITEM_PEN_SPEED / CURSOR_SPEED of its step.
         let mut c = walker();
         let before = c.cursor;
         let o = c.frame(&PadInput { cursor: (1.0, 0.0), ..Default::default() });
-        assert!((c.cursor.0 - before.0 - o.item.delta.0).abs() < 1e-4);
+        assert!(((c.cursor.0 - before.0) * ITEM_PEN_SPEED / CURSOR_SPEED - o.item.delta.0).abs() < 1e-4);
     }
 
     #[test]
