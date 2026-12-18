@@ -131,6 +131,8 @@ pub struct Bus {
     pub cycles: u64,
     /// Debug hook for the lifter verifier: called at every block boundary when Some.
     pub trace: Option<Box<dyn FnMut(CpuId, u32, &[u32; 16], u32)>>,
+    /// Debug block-entry histogram (harness `blog`): ARM9 block entry pc -> times entered; None = off (one branch per block).
+    pub block_log: Option<std::collections::BTreeMap<u32, u32>>,
     /// Pending one-shot writes at a code entry (empty = one `is_empty` check per block).
     pub entry_writes: Vec<EntryWrite>,
     /// Persistent callbacks at a code entry (empty = one `is_empty` check per block).
@@ -271,6 +273,7 @@ impl Bus {
         Bus {
             cycles: 0,
             trace: None,
+            block_log: None,
             entry_writes: Vec::new(),
             entry_hooks: Vec::new(),
             watch: None,

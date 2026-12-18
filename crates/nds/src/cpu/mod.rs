@@ -844,6 +844,11 @@ impl Cpu {
             if let Some(t) = bus.trace.as_mut() {
                 t(self.id, pcs, &self.r, self.cpsr);
             }
+            if let Some(l) = bus.block_log.as_mut() {
+                if self.id == CpuId::Arm9 {
+                    *l.entry(pcs).or_insert(0) += 1;
+                }
+            }
             if !bus.entry_writes.is_empty() {
                 bus.run_entry_writes(self.id, pcs, &self.r);
             }

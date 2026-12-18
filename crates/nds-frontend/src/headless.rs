@@ -381,6 +381,16 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     None => println!("? callfn did not return"),
                 }
             }
+            ["blog", on] => {
+                // Block-entry histogram of the ARM9 (interpreter only): `blog 1` starts / clears it, `blog 0` stops it.
+                nds.bus.block_log = if num(on) != 0 { Some(Default::default()) } else { None };
+                println!("ok");
+            }
+            ["blogdump"] => {
+                // One line `pc:count;...` of the blocks entered since `blog 1` (the log is kept running).
+                let out: String = nds.bus.block_log.as_ref().map(|l| l.iter().map(|(pc, n)| format!("{pc:08x}:{n};")).collect()).unwrap_or_default();
+                println!("{out}");
+            }
             ["watch", a, l] => {
                 nds.bus.watch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], lr: [0; 2], sp: [0; 2], log: Vec::new() }));
                 println!("ok");
