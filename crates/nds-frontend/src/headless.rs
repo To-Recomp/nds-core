@@ -31,6 +31,7 @@ pub struct HeadlessOpts {
     pub train_active: Option<crate::gamepad::TrainActiveFn>,
     pub train: Option<crate::gamepad::TrainFn>,
     pub message_active: Option<crate::gamepad::MessageActiveFn>,
+    pub shake_active: Option<crate::gamepad::ShakeActiveFn>,
     /// Pad profile of the game (interactive `pad` command).
     pub pad: crate::gamepad::PadProfile,
 }
@@ -229,6 +230,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         banner: nds.touch_screen_is_banner(),
                         train: opts.train_active.as_ref().is_some_and(|f| f(&nds)),
                         message: opts.message_active.as_ref().is_some_and(|f| f(&nds)),
+                        shake: opts.shake_active.as_ref().is_some_and(|f| f(&nds)),
                         lever_up: held.contains(&"rt"),
                         lever_down: held.contains(&"lt"),
                         whistle: held.contains(&"rb"),

@@ -43,6 +43,7 @@ pub struct WindowOpts {
     pub train: Option<crate::gamepad::TrainFn>,
     /// True while a message box is up (suspends focus navigation, A / B advance it).
     pub message_active: Option<crate::gamepad::MessageActiveFn>,
+    pub shake_active: Option<crate::gamepad::ShakeActiveFn>,
 }
 
 impl Default for WindowOpts {
@@ -62,6 +63,7 @@ impl Default for WindowOpts {
             train_active: None,
             train: None,
             message_active: None,
+            shake_active: None,
         }
     }
 }
@@ -123,6 +125,7 @@ impl App {
     fn step_frame(&mut self) {
         let message = self.opts.message_active.as_ref().is_some_and(|f| f(&self.nds));
         self.pad.set_message(message);
+        self.pad.set_shake(self.opts.shake_active.as_ref().is_some_and(|f| f(&self.nds)));
         let train_ctx = self.opts.train_active.as_ref().is_some_and(|f| f(&self.nds));
         let pad = self.pad.poll(!self.nds.touch_screen_is_3d(), self.nds.touch_screen_is_banner(), train_ctx);
         let pad = if self.focused { pad } else { PadOutput::default() };

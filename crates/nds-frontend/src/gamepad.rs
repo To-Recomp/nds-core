@@ -114,6 +114,9 @@ pub struct PadInput {
     /// The touch screen shows the 3D world under a banner-sized sprite overlay (`Nds::touch_screen_is_banner`, e.g. the
     /// room-name banner): with no widgets but the HUD Menu button and no message box up, that is still the world.
     pub banner: bool,
+    /// Something clings to Link and the game waits for a scribble (supplied by the runtime, see [`ShakeActiveFn`]): the right stick x
+    /// sweeps the in-game pen sideways (pen down while tilted) instead of moving the free cursor.
+    pub shake: bool,
     /// Raw train inputs (levels, edges are made by the mapper): RT = lever up, LT = lever down, RB = whistle.
     pub lever_up: bool,
     pub lever_down: bool,
@@ -150,6 +153,14 @@ pub type TrainActiveFn = Box<dyn Fn(&nds::Nds) -> bool>;
 /// True while a message / dialogue box is up and waiting for the player (supplied once per frame): hotspot focus
 /// navigation is suspended and A / B advance the box.
 pub type MessageActiveFn = Box<dyn Fn(&nds::Nds) -> bool>;
+/// True while the game wants Link shaken (a clinging enemy; PH Gels): the pad then scribbles the pen with the right stick.
+pub type ShakeActiveFn = Box<dyn Fn(&nds::Nds) -> bool>;
+/// Pen centre and half width of the shake sweep (touch pixels). The pen is off Link (the game also pen-walks toward it, so it stays on the right of the screen).
+const SHAKE_CENTER: (f32, f32) = (150.0, 70.0);
+const SHAKE_HALF_WIDTH: f32 = 70.0;
+/// Vertical wobble (+- px, pseudo random per frame): the game only takes a scribble whose direction changes in both axes (a pure left-right line or a
+/// square does not free Link, random jitter or a bow tie does).
+const SHAKE_WOBBLE: f32 = 15.0;
 
 /// What to feed the machine this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -189,6 +200,8 @@ pub struct PadMapper {
     /// Frames the pen must still stay down (minimum tap duration).
     hold: u32,
     latched: Option<(u8, u8)>,
+    /// Wobble generator of the shake pen (xorshift).
+    shake_rng: u32,
     was_down: bool,
     visible: u32,
     /// Gesture being drawn: (kind, frame index, centre).
@@ -257,6 +270,7 @@ impl PadMapper {
             cursor: CENTER,
             hold: 0,
             latched: None,
+            shake_rng: 0x2545_f491,
             was_down: false,
             visible: 0,
             gesture: None,
@@ -370,7 +384,7 @@ impl PadMapper {
 
         // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
         // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
-        let hud_only = self.hotspots.iter().all(crate::hotspot::is_menu_button);
+        let hud_only = self.hotspots.iter().all(|h| h.hud || crate::hotspot::is_menu_button(h));
         // A room-name banner is a big sprite overlay on the live world: no widget but (maybe) the HUD Menu button and no
         // message box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons). The Menu button is
         // not required: the game hides it while Link walks under it, which must not drop the walk keys for a second.
@@ -429,7 +443,7 @@ impl PadMapper {
         }
         let left_cursor = cursor_mode && !nav_active;
         // In the train context the right stick looks around (TrainCmd::camera) instead of moving the cursor.
-        let cursor_stick = if i.train {
+        let cursor_stick = if i.train || i.shake {
             (0.0, 0.0)
         } else if left_cursor && len2(i.walk) > len2(i.cursor) {
             i.walk
@@ -572,7 +586,23 @@ impl PadMapper {
             self.gesture = (k + 1 < g.frames()).then_some((g, k + 1, c));
         }
 
-        let (mut target, src) = if gesture_pt.is_some() {
+        // Shake: the right stick x is the pen x (pen down while tilted past the deadzone, up when neutral).
+        let shake_pt = if i.shake {
+            radial(i.cursor, CURSOR_DEADZONE).map(|(d, m)| {
+                let mut x = self.shake_rng;
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                self.shake_rng = x;
+                let wobble = ((x >> 8) % 2001) as f32 / 1000.0 - 1.0;
+                px(SHAKE_CENTER.0 + d.0 * m.min(1.0) * SHAKE_HALF_WIDTH, SHAKE_CENTER.1 + wobble * SHAKE_WOBBLE)
+            })
+        } else {
+            None
+        };
+        let (mut target, src) = if shake_pt.is_some() {
+            (shake_pt, 3)
+        } else if gesture_pt.is_some() {
             (gesture_pt, 1)
         } else if pen_in {
             (Some(px(self.cursor.0, self.cursor.1)), 2)
@@ -733,6 +763,11 @@ impl Gamepad {
     pub fn set_message(&mut self, up: bool) {
         self.message = up;
     }
+
+    /// The game wants Link shaken (applies to the next `poll`, see [`ShakeActiveFn`]).
+    pub fn set_shake(&mut self, on: bool) {
+        self.shake = on;
+    }
 }
 
 /// Pull of a trigger above which it counts as pressed. Pads such as the 8BitDo Ultimate 2 in XInput
@@ -750,6 +785,7 @@ pub struct Gamepad {
     gilrs: Option<gilrs::Gilrs>,
     mapper: PadMapper,
     message: bool,
+    shake: bool,
 }
 
 impl Gamepad {
@@ -766,7 +802,7 @@ impl Gamepad {
                 None
             }
         };
-        Gamepad { gilrs, mapper: PadMapper::new(profile), message: false }
+        Gamepad { gilrs, mapper: PadMapper::new(profile), message: false, shake: false }
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
@@ -825,6 +861,7 @@ impl Gamepad {
         i.menu_screen = menu_screen;
         i.train = train;
         i.message = self.message;
+        i.shake = self.shake;
         i.banner = banner;
         self.mapper.frame(&i)
     }
@@ -1224,6 +1261,22 @@ mod tests {
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 2);
         assert_eq!((o.keys & DPAD, o.touch, o.focus), (KEY_RIGHT, None, None));
         assert_eq!(o.cursor, None, "no stylus cursor");
+    }
+
+    #[test]
+    fn hud_item_buttons_never_take_the_stick() {
+        // PH: with an item equipped the game lists its item icon (and, after the item bar was used, the Items button) as widgets.
+        let mut m = walker();
+        m.set_hotspots(&[Hotspot::new(228, 0, 255, 28).with_hud().with_id(1)]);
+        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 5);
+        assert_eq!((o.keys & DPAD, o.touch, o.focus, o.cursor), (KEY_RIGHT, None, None, None));
+        m.set_hotspots(&[Hotspot::new(228, 0, 255, 28).with_hud().with_id(1), Hotspot::new(0, 165, 56, 191).with_modal().with_id(2), Hotspot::new(201, 165, 255, 191).with_hud().with_id(3)]);
+        let o = run(&mut m, PadInput { walk: (0.0, 1.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 5);
+        assert_eq!((o.keys & DPAD, o.focus), (KEY_UP, None));
+        // A real menu (the bar's own buttons) still takes it.
+        m.set_hotspots(&[Hotspot::new(228, 0, 255, 28).with_hud().with_id(1), Hotspot::new(0, 162, 18, 191).with_modal().with_id(4), Hotspot::new(102, 162, 138, 191).with_modal().with_id(5)]);
+        let o = run(&mut m, PadInput::default(), CONTEXT_DEBOUNCE_FRAMES as usize + 2);
+        assert!(o.focus.is_some());
     }
 
     #[test]
@@ -1640,5 +1693,28 @@ mod tests {
         assert!(m.frame(&up).train.is_some());
         m.frame(&PadInput { lever_up: true, ..Default::default() });
         assert!(m.frame(&up).train.is_some());
+    }
+
+    #[test]
+    fn while_shaking_the_right_stick_sweeps_the_pen_sideways_with_a_wobble_and_is_not_the_cursor() {
+        let mut m = PadMapper::new(PadProfile::default());
+        let shake = PadInput { shake: true, cursor: (1.0, 0.0), ..Default::default() };
+        let right = run(&mut m, shake.clone(), 3).touch.expect("pen down while the stick is tilted");
+        let left = run(&mut m, PadInput { cursor: (-1.0, 0.0), ..shake.clone() }, 6).touch.expect("pen stays down");
+        assert!(right.0 > SHAKE_CENTER.0 as u8 + 50 && left.0 < SHAKE_CENTER.0 as u8 - 50, "x follows the stick: {right:?} {left:?}");
+        let mut ys = std::collections::HashSet::new();
+        for _ in 0..12 {
+            let t = run(&mut m, shake.clone(), 1).touch.unwrap();
+            assert!((t.1 as f32 - SHAKE_CENTER.1).abs() <= SHAKE_WOBBLE + 1.0);
+            ys.insert(t.1);
+        }
+        assert!(ys.len() > 3, "the y wobble varies: {ys:?}");
+        assert_eq!(m.cursor, PadMapper::new(PadProfile::default()).cursor, "the free cursor did not move");
+        // Neutral stick: pen up. Without the shake context the same stick moves the cursor and presses nothing.
+        assert_eq!(run(&mut m, PadInput { shake: true, ..Default::default() }, 8).touch, None);
+        let mut m2 = PadMapper::new(PadProfile::default());
+        let o = run(&mut m2, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 3);
+        assert_eq!(o.touch, None);
+        assert!(m2.cursor.0 > 128.0);
     }
 }
