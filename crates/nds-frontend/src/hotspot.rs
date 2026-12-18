@@ -17,6 +17,9 @@ pub struct Hotspot {
     /// The element belongs to a UI that takes over the stick even while the 3D world is still drawn (PH menu bar):
     /// the pad treats the screen as a menu.
     pub modal: bool,
+    /// A button of the live HUD (item icon, Items / Menu buttons): it sits over the 3D world and never takes the stick.
+    /// A screen whose only widgets are HUD buttons is still the world.
+    pub hud: bool,
 }
 
 /// Draws the pad's pen inside the game: the runtime writes the touch sample the game's own input code would read
@@ -30,7 +33,7 @@ pub type ActivateFn = Box<dyn FnMut(&mut nds::Nds, u32)>;
 
 impl Hotspot {
     pub fn new(x0: u8, y0: u8, x1: u8, y1: u8) -> Hotspot {
-        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false, id: 0, modal: false }
+        Hotspot { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1), back: false, id: 0, modal: false, hud: false }
     }
 
     pub fn with_id(mut self, id: u32) -> Hotspot {
@@ -40,6 +43,11 @@ impl Hotspot {
 
     pub fn with_modal(mut self) -> Hotspot {
         self.modal = true;
+        self
+    }
+
+    pub fn with_hud(mut self) -> Hotspot {
+        self.hud = true;
         self
     }
 

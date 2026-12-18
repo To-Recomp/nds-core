@@ -51,7 +51,7 @@ ST: `[0x0204a0f0]+0xdec` = input object, `+0x120` held, `+0x122` pressed.
   dump with lifted and interpreter alike (the frame hashes at 4000 differ: cutscene timing, not compared further).
 
 ## Not covered by the patch
-No analog speed (binary walk), no key for item use / boomerang paths / sword strokes (pen only), item menus need Select chords or the pen.
+No analog speed (binary walk), no key for sword strokes (pen only). Items: the pad's RT / RB draw the pen inside the game (ITEMS.md), nothing needs the controller.
 
 ## Original dumps
 No walking without the pen (the pad deliberately never fakes it). A game-level injection for the retail ROMs would need a `Bus` hook with

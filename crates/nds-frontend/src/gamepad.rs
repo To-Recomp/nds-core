@@ -10,6 +10,7 @@
 //!   hotspots A clicks the focused button and B clicks the "back" button (or "No" in a prompt).
 //! - Y = tap the game's Menu button; X = blow into the microphone; Start = Start. Select is unused.
 //! - menus (touch screen without the 3D world): left stick or D-pad move the focus from button to button.
+//! - RT = use the equipped item, RB = next item, Select + RB = previous item ([`ItemCmd`], on foot in the world only; the game's runtime runs the sequence);
 //! - right stick = free cursor on the touch screen, LT = pen down at the cursor (always available);
 //!   R3 = toggle cursor mode (left stick moves the cursor, A clicks at it).
 //!
@@ -121,7 +122,25 @@ pub struct PadInput {
     pub lever_up: bool,
     pub lever_down: bool,
     pub whistle: bool,
+    /// Select is held (the "alt" modifier: RB cycles the equipped item backwards).
+    pub alt: bool,
 }
+
+/// What the pad asks of the equipped item this frame (game agnostic; only outside the train context and in the world,
+/// see [`ItemFn`]): RT = use it, RB = the next equipped item, Select + RB = the previous one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ItemCmd {
+    /// RT was pressed this frame (an edge).
+    pub use_item: bool,
+    /// RB was pressed this frame: +1 next item, -1 previous (an edge), 0 none.
+    pub swap: i8,
+    /// Right stick (dead zone applied, rescaled; x right, y up, -1..1 per axis), a level: where to aim / how far to reach.
+    pub aim: (f32, f32),
+}
+
+/// Runs an item sequence inside the game; called EVERY frame (a sequence goes on over many frames) after the pad's own pen was
+/// handed over, so it may overwrite it. `cmd` is the pad's command of this frame.
+pub type ItemFn = Box<dyn FnMut(&mut nds::Nds, &ItemCmd)>;
 
 /// Rail-switch direction chosen with the pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +195,8 @@ pub struct PadOutput {
     pub activate: Option<u32>,
     /// Train command to run inside the game this frame (train context only), see `TrainFn`.
     pub train: Option<TrainCmd>,
+    /// Item command of this frame (see [`ItemFn`]); only the aim is set while no button is pressed.
+    pub item: ItemCmd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,6 +258,8 @@ pub struct PadMapper {
     arrow_cool: u32,
     /// Frames RT / LT have been held (0 = released) and whether RB / a switch direction was active.
     lever_held: [u32; 2],
+    /// RT / RB of the last frame (item edges).
+    item_prev: [bool; 2],
     switch_prev: Option<TrainDir>,
 }
 
@@ -291,6 +314,7 @@ impl PadMapper {
             arrow_dir: None,
             arrow_cool: 0,
             lever_held: [0; 2],
+            item_prev: [false; 2],
             switch_prev: None,
         }
     }
@@ -641,6 +665,15 @@ impl PadMapper {
         };
         self.was_down = target.is_some();
         self.out_down = touch.is_some();
+        // Item buttons: RT uses the equipped item, RB / Select + RB cycles it; only on foot in the world (the train's RT / RB are its own).
+        let (rt, rb) = (i.lever_up && !i.train, i.whistle && !i.train);
+        let in_world = !i.train && !self.menu_ctx && !self.forced && !menu_screen && !i.message && !pen_in;
+        let item = ItemCmd {
+            use_item: in_world && rt && !self.item_prev[0],
+            swap: if in_world && rb && !self.item_prev[1] { if i.alt { -1 } else { 1 } } else { 0 },
+            aim: radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m)),
+        };
+        self.item_prev = [rt, rb];
         // While the focus drives the menu the DS D-pad is not forwarded: the pen click does the job
         // (a game that also reads the keys would react twice).
         let nav_keys = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B;
@@ -661,6 +694,7 @@ impl PadMapper {
             focus: if nav_active { self.nav.focused() } else { None },
             activate,
             train,
+            item,
         }
     }
 }
@@ -851,6 +885,7 @@ impl Gamepad {
             i.lever_down |= lt;
             i.lever_up |= trigger(&p, Button::RightTrigger2, Axis::RightZ);
             i.whistle |= p.is_pressed(Button::RightTrigger);
+            i.alt |= p.is_pressed(Button::Select);
             i.blow |= p.is_pressed(Button::West);
             i.spin |= p.is_pressed(Button::LeftTrigger);
             i.menu |= p.is_pressed(Button::North);
@@ -1261,6 +1296,43 @@ mod tests {
         let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 2);
         assert_eq!((o.keys & DPAD, o.touch, o.focus), (KEY_RIGHT, None, None));
         assert_eq!(o.cursor, None, "no stylus cursor");
+    }
+
+    #[test]
+    fn rt_uses_the_item_and_rb_cycles_it_once_per_press_on_foot_only() {
+        let mut m = walker();
+        let rt = PadInput { lever_up: true, ..Default::default() };
+        assert!(m.frame(&rt).item.use_item, "edge on the press");
+        assert!(!run(&mut m, rt, 5).item.use_item, "held: no repeat");
+        m.frame(&PadInput::default());
+        assert!(m.frame(&rt).item.use_item, "next press");
+        // RB next, Select + RB previous; a held button does not repeat.
+        m.frame(&PadInput::default());
+        assert_eq!(m.frame(&PadInput { whistle: true, ..Default::default() }).item.swap, 1);
+        assert_eq!(run(&mut m, PadInput { whistle: true, ..Default::default() }, 4).item.swap, 0);
+        m.frame(&PadInput::default());
+        assert_eq!(m.frame(&PadInput { whistle: true, alt: true, ..Default::default() }).item.swap, -1);
+        // RT does not touch the DS keys or the pen.
+        m.frame(&PadInput::default());
+        let o = m.frame(&rt);
+        assert_eq!((o.keys, o.touch), (0, None));
+        // The train's RT / RB are its own (lever, whistle); a menu or a message box owns the buttons too.
+        for i in [PadInput { train: true, ..rt }, PadInput { menu_screen: true, ..rt }, PadInput { message: true, ..rt }, PadInput { pen: true, ..rt }] {
+            let mut m = walker();
+            run(&mut m, PadInput { menu_screen: i.menu_screen, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 1);
+            assert_eq!(m.frame(&i).item, ItemCmd { aim: (0.0, 0.0), ..Default::default() }, "{i:?}");
+        }
+    }
+
+    #[test]
+    fn the_item_aim_is_the_right_stick_with_its_dead_zone() {
+        let mut m = walker();
+        assert_eq!(m.frame(&PadInput::default()).item.aim, (0.0, 0.0));
+        assert_eq!(m.frame(&PadInput { cursor: (0.1, 0.1), ..Default::default() }).item.aim, (0.0, 0.0));
+        let a = m.frame(&PadInput { cursor: (0.0, 1.0), ..Default::default() }).item.aim;
+        assert!(a.0.abs() < 1e-6 && (a.1 - 1.0).abs() < 1e-6, "{a:?}");
+        let a = m.frame(&PadInput { cursor: (0.6, 0.0), ..Default::default() }).item.aim;
+        assert!(a.0 > 0.4 && a.0 < 0.6 && a.1 == 0.0, "{a:?}");
     }
 
     #[test]

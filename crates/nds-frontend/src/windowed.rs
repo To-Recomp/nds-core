@@ -41,6 +41,8 @@ pub struct WindowOpts {
     /// Train-driving context detector (game-agnostic); called once per frame. With `train` runs the pad's train commands.
     pub train_active: Option<crate::gamepad::TrainActiveFn>,
     pub train: Option<crate::gamepad::TrainFn>,
+    /// Runs the pad's item sequences (RT use, RB swap) inside the game; called every frame after the pen.
+    pub item: Option<crate::gamepad::ItemFn>,
     /// True while a message box is up (suspends focus navigation, A / B advance it).
     pub message_active: Option<crate::gamepad::MessageActiveFn>,
     pub shake_active: Option<crate::gamepad::ShakeActiveFn>,
@@ -62,6 +64,7 @@ impl Default for WindowOpts {
             pen: None,
             train_active: None,
             train: None,
+            item: None,
             message_active: None,
             shake_active: None,
         }
@@ -144,6 +147,9 @@ impl App {
             }
             None => self.touch().or(pad.touch),
         };
+        if let Some(f) = self.opts.item.as_mut() {
+            f(&mut self.nds, &pad.item);
+        }
         self.nds.set_input(self.keys | pad.keys, t);
         self.nds.set_mic_blow(pad.blow);
         self.nds.run_frame();

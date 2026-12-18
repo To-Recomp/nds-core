@@ -30,6 +30,8 @@ pub struct HeadlessOpts {
     /// Train-driving context detector and command runner (interactive `pad` command).
     pub train_active: Option<crate::gamepad::TrainActiveFn>,
     pub train: Option<crate::gamepad::TrainFn>,
+    /// Item sequences (RT use, RB swap), called every frame after the pen (interactive `pad` command).
+    pub item: Option<crate::gamepad::ItemFn>,
     pub message_active: Option<crate::gamepad::MessageActiveFn>,
     pub shake_active: Option<crate::gamepad::ShakeActiveFn>,
     /// Pad profile of the game (interactive `pad` command).
@@ -234,6 +236,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         lever_up: held.contains(&"rt"),
                         lever_down: held.contains(&"lt"),
                         whistle: held.contains(&"rb"),
+                        alt: held.contains(&"sel"),
                         blow: held.contains(&"x"),
                         ..Default::default()
                     };
@@ -248,6 +251,9 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                     match opts.pen.as_mut() {
                         Some(pen) => {
                             pen(&mut nds, o.touch);
+                            if let Some(f) = opts.item.as_mut() {
+                                f(&mut nds, &o.item);
+                            }
                             nds.set_input(o.keys, None);
                         }
                         None => nds.set_input(o.keys, o.touch),

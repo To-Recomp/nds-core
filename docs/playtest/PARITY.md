@@ -22,7 +22,9 @@ Verified = reproduced headless on a copy of the user's save with `touch=None` / 
 | Inventory / collection / item slots | widget hotspots, focus | Items screen has no hotspots (custom code): cursor + A (in-game pen), B = back arrow tap (`back_tap`) | ST id; PH in-game pen | PH: screen opens by widget id, B closes it |
 | Map / sea chart screens | widgets | map: widgets (Memo, Erase, back); chart: quadrant widget + back arrow; cells by cursor | id / in-game pen | PH: A opens, B closes the map |
 | Free pen: drawing / dragging / aiming | LT + right stick = pen at cursor | same | in-game pen | PH: LT held on the floor moved Link 128,130 -> 92,141 in 40 frames, `touch` only to `PenFn`; ST: LT on the Menu button opened it |
-| Boomerang path / bow / bombchu aim (PH), boomerang / whip / whirlwind aim, Phantom path (ST) | by LT + right stick drawing | by LT + right stick drawing | in-game pen | the pen works (above); no item-specific run; no stick-only aim / auto path (limit) |
+| Boomerang path / bow / bombchu aim (PH), boomerang / whip / whirlwind aim, Phantom path (ST) | by LT + right stick drawing | by LT + right stick drawing | in-game pen | LT drawing works (above). PH only: RT = use the equipped item (ITEMS.md): in-game pen taps the HUD icon, then draws a line from Link along the right stick (boomerang, bombchu) or taps / aims (bombs, bow, hookshot, shovel, hammer); stick-only aim, no drawing by hand | **verified headless** (boomerang: `touch=None`, game pen path from Link, tool out and thrown; stick direction and reach checked; other items as far as the game accepts the pen) |
+| Equipped item swap (PH) | n/a | RB = next owned item, Select + RB = previous (the game's own item bar played with the in-game pen, ITEMS.md); PH has ONE equipped item, no multi-slot quick access | in-game pen | **verified headless**: `2 -> 4 -> 5 -> 7`, back `7 -> 5 -> 4 -> 2 -> 3`, tool out with the right icon afterwards |
+| HUD item buttons (PH item icon, Items button) | n/a | listed as `hud` widgets: never modal, never focus, the stick keeps walking | keys | **verified headless** (boomerang equipped: `keys=0x10`, no focus; bar opened and closed: same), unit test |
 | Push / pull block arrows | `-` (not looked at) | OBJ cluster detect, stick taps the arrow (id 0 -> in-game pen) | in-game pen | **not re-verified live**: the block room is behind the locked key door (no key, bombs need the pen to place), warping to other entrances loads only 1F / 2F; unit tests only. The tap goes through the same `PenFn` path verified for the shop / keyboard |
 | Rail switch | stick / D-pad left-right writes the state + junction node | n/a | state | ST headless (top map follows) |
 | Train lever / whistle / camera | RT/LT, RB, right stick | n/a | state | ST headless |
@@ -44,8 +46,8 @@ Verified = reproduced headless on a copy of the user's save with `touch=None` / 
 ## Remaining limits
 - PH shop items / Buy / Quit, PH item slots and chart cells, ST shops (not looked at), have no focus hotspots; the free cursor + A is used. Probing the shop item 3D hit test (`0x0202b8e0`) between frames to get
   rectangles broke talking to the shopkeeper afterwards, so it was dropped.
-- Free-form pen items (boomerang path, bow / bombchu aim, sea chart notes, Phantom paths, whip aim) work through LT + right stick drawing, which is a pen driven by the stick, not an aim assist. No game-specific
-  stick-only aim (e.g. aim with the stick and release to throw) exists in either game.
+- Free-form pen items (sea chart notes, Phantom paths, whip aim, ST boomerang) work through LT + right stick drawing, which is a pen driven by the stick, not an aim assist. PH's equipped item has a stick-only aim on RT (ITEMS.md);
+  ST has none.
 - The in-game pen replaces the controller only for the pad; the touch screen sample is still sampled once per game poll, so very fast strokes are limited to the poll rate (about every other frame in ST).
 - ST pen: only the raw sample is overwritten; code that reads the PXI shared word directly (not seen) would not see the pad's pen.
 - Not re-verified live after the `PenFn` change: PH block arrows (see the table), a PH room banner over 11k px, enemy attack with A.

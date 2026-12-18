@@ -45,7 +45,7 @@ Choice prompt: the bottom choice. Otherwise `mark_back_corner`: hotspot touching
 ## Pad (gamepad.rs)
 Layout (printed letters): LB = spin attack (circle around Link), LT = pen at the free cursor (right stick), Y = Menu tap,
 X = microphone blow, A / B = the game's A / B keys (sword slashes, interact / roll on the D-pad patch) and, in a menu with hotspots,
-confirm / back, R3 = cursor mode, Start = Start; RB / RT are unmapped (the A key already slashes); Select and the other keys are not
+confirm / back, R3 = cursor mode, Start = Start; RT = use the equipped item and RB = next item, Select + RB = previous item (PH, ITEMS.md; RT / RB / LT are the train / sea controls there); the other keys are not
 forwarded. In gameplay the left stick never touches the pen: on the D-pad patched dumps (variant `dpad`, `PadProfile::walk_keys`) it presses
 the D-pad keys (8 directions), on the retail ROMs it does nothing (docs/playtest/WALK.md). Any stroke starting while the pen is down is
 preceded by 4 pen-up frames; a stroke from pen-up starts at once, also while a walk key is held. In focus mode the crosshair is hidden unless
