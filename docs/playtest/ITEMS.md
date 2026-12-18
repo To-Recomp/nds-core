@@ -30,20 +30,21 @@ Fix: `Hotspot::hud` (new): a HUD button over the live world; the mapper counts i
 Verified: boomerang equipped, hotspots `228,0,255,28,id=21db94c` (no `modal`), `pad 20 0 1.0 0.0` -> `keys=0x10 focus=None cursor=None` (up: `0x40`); after opening and closing the bar (Menu + Items + icon listed) still `keys=0x10`.
 Tests: `hud_item_buttons_never_take_the_stick`. Not reproduced: the item-get cut scene itself (no way to trigger it headless); the lists above are what the game shows in the equipped state it leaves behind.
 
-## 2. RT = use the equipped item
-RT (not in the train / sea context, in the world, not while LT's free pen is down) runs `item::driver`, a sequence of in-game pen samples:
-1. tap the HUD icon (the pad finds it from the game's widget, fallback `(241,14)`) unless the mode word already says the tool is out; wait until `M+0x200 != 0` (45 frame limit, then the sequence is abandoned);
-2. act from Link's projected screen position `P` (`link.rs`: same camera projection as the whirlwind) along the right stick (`ItemCmd::aim`, dead zone applied), reach = `min + tilt * (max - min)`, a neutral stick uses Link's facing (`+0xa0` projected through the camera, default reach):
-   - boomerang (2) and bombchu (7): draw a line `P -> P + dir * reach` (14 frames, reach 28..110 px, neutral 70), pen up = the throw;
-   - bombs (4), shovel (3), hookshot (6), hammer (8): a 9 frame tap at `P + dir * reach` (reach 22..96, neutral 42);
-   - bow (5): pen held 14 frames at the aim point, then released.
-Evidence (headless, user save copy, `touch=None` in every frame; in-game pen state `0x027e0d78`):
-- boomerang, neutral stick, Link facing down: pen (241,14) tap, `M+0x200` 0 -> 2 -> 4 (out), pen path (128,99) -> (128,164) in the game's touch state, release; `M+0x200` 4 -> 2 -> 0 (thrown and back); frames show the blue line and the boomerang flying down.
-- stick right at 0.6: path ends (197,94) (reach 69); stick up-left full tilt: ends (51,17) (reach 110); pen state agrees.
-- bombchu: path (128,87) -> (128,4) with the stick up; the game then goes to its bombchu map view (bottom screen shows the map with the chu; its buttons are modal widgets, so the stick drives their focus: that is the game's own control mode).
-- bombs: Link takes the bomb (carried over his head); bow: Link aims; hookshot: the hook line is drawn; shovel: Link digs (frames checked).
-Regression checks in the same session: LB whirlwind still draws the 24 point circle around Link (pen samples (139,60) ... ), LT + right stick free pen moves the cursor pen (146,96) -> (255,96), the left stick still gives `keys=0x10` with an item equipped.
-Limits: the equipped item's behaviour for taps / aim items other than the boomerang and bombchu was only checked as far as the game accepts the pen (item out, Link's pose, line drawn), not damage / targets; reach constants are guesses tuned on the boomerang. A press during a running sequence (swap, use) is ignored.
+## 2. RT = use the equipped item (hold to draw, release to throw)
+RT (on foot, in the world, not while LT's free pen is down) runs `item::driver`, a sequence of in-game pen samples:
+1. press: tap the HUD icon (found from the game's widget, fallback `(241,14)`) unless the mode word `M+0x200` already says the tool is out; wait until it is non-zero (45 frame limit, then the sequence is abandoned);
+2. while RT is HELD (`ItemCmd::held`, a level) the item's pen follows the right stick: `ItemCmd::delta` is exactly the free cursor's step (same dead zone, speed 9 px/frame at full tilt, `tilt^1.5`), added to the pen position, clamped to the screen.
+   Start: Link's projected position for the path items (boomerang 2, bombchu 7: the line starts at him; pen down at once, so the game draws its yellow line while the stick moves); for the others (bow 5: pen down and moving = aiming;
+   bombs 4, shovel 3, hookshot 6, hammer 8: pen UP while moving, only the cursor overlay shows the spot) 42 px in front of Link;
+3. RT released: path items and the bow lift the pen (the game throws / shoots along what was drawn); tap items tap at the final pen position (9 frames). The window cursor overlay shows the item pen while steering (`ItemFn` returns it; headless prints `itempen=`).
+4. RT released without steering (pen travel < 6 px, e.g. a quick tap, also released before the item is out): the old default - a straight 70 px boomerang line / bombchu path along Link's facing (`+0xa0` projected through the camera), a tap / held aim 42 px in front of him.
+Length limit: a path item stops growing its line at 480 px (the pen stays on the last point). The game's own cap was not found in code; measured with circles of 25 px radius (one lap = 157 px): flights keep about three laps of a longer line (frames at 162 / 630 / 1260 px show 1 / ~3 / ~4 loops; 2520 px the flight is over before it shows), no hang.
+Evidence (headless, `touch=None` every frame, game pen state `0x027e0d78`):
+- hold RT, 25 frames ready (pen (241,14) icon tap, mode 0 -> 2 -> 4), stick right 15 frames then up-left 15 frames: pen follows (128,94) -> (251,94) -> (161,4) (`itempen` equal to the game's pen state, 250 px drawn), release: the game throws, frames show the yellow line (right, then up-left) and the blue flight line; a straight neutral throw only has the 70 px line down. Circle strokes make the boomerang fly the loops.
+- quick RT tap with a neutral stick (3 frames): `unsteered Path`, pen (128,99) -> (128,164) as before, mode 4 -> 0.
+- bombs: RB to bombs, hold RT 25 frames, stick right 12 frames, release: one tap at (236,136) (108 px right of the start (128,136)), `released Tap at (236,136) after 108 px`.
+- LB whirlwind (24 pen samples around Link), LT + right stick free pen ((146,96) -> (255,96)), RB cycling and the walk stick (`keys=0x10`) unchanged.
+- bombchu: path accepted (item out, pen path); then the game's map control view (modal buttons) as before. Limits: other items checked only as far as the game accepts the pen; a press during a running swap sequence is ignored.
 
 ## 3. RB = next item, Select + RB = previous (quick swap through the game's own bar)
 The equipped word cannot simply be poked: with `M+0 = id; M+4 = old; M+0x20 = 2` (what the equip function does) the HUD item icon changes but the big "Put Away" icon of a tool taken out afterwards still shows the old item

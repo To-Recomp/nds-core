@@ -214,6 +214,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 // (held = one gesture), like on the real pad.
                 let (a, b) = (held.contains(&"a"), held.contains(&"b"));
                 let mut out = String::new();
+                let mut item_at = None;
                 pad.set_link(link_at);
                 pad.set_hotspots(&spots);
                 for _ in 0..num(n) {
@@ -252,7 +253,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         Some(pen) => {
                             pen(&mut nds, o.touch);
                             if let Some(f) = opts.item.as_mut() {
-                                f(&mut nds, &o.item);
+                                item_at = f(&mut nds, &o.item);
                             }
                             nds.set_input(o.keys, None);
                         }
@@ -277,7 +278,7 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         arrows = crate::arrows::detect(&nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400), link_at);
                         pad.set_arrows(&arrows);
                     }
-                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?} train={:?} message={} cursor={:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate, o.train, i.message, o.cursor);
+                    out = format!("focus={:?} touch={:?} keys={:#x} activate={:?} train={:?} message={} cursor={:?} itempen={item_at:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate, o.train, i.message, o.cursor);
                 }
                 println!("ok frame {frames} {out}");
             }

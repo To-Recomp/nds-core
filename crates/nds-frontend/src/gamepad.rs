@@ -134,13 +134,15 @@ pub struct ItemCmd {
     pub use_item: bool,
     /// RB was pressed this frame: +1 next item, -1 previous (an edge), 0 none.
     pub swap: i8,
-    /// Right stick (dead zone applied, rescaled; x right, y up, -1..1 per axis), a level: where to aim / how far to reach.
-    pub aim: (f32, f32),
+    /// RT is down (a level, also after the press frame, in any context but the train's): the item's pen follows the stick while it is.
+    pub held: bool,
+    /// Pen movement of this frame in pixels (x right, y DOWN) from the right stick, with the free cursor's dead zone and speed curve.
+    pub delta: (f32, f32),
 }
 
 /// Runs an item sequence inside the game; called EVERY frame (a sequence goes on over many frames) after the pad's own pen was
-/// handed over, so it may overwrite it. `cmd` is the pad's command of this frame.
-pub type ItemFn = Box<dyn FnMut(&mut nds::Nds, &ItemCmd)>;
+/// handed over, so it may overwrite it. `cmd` is the pad's command of this frame. Returns where the item's pen is (the window draws the cursor there).
+pub type ItemFn = Box<dyn FnMut(&mut nds::Nds, &ItemCmd) -> Option<(u8, u8)>>;
 
 /// Rail-switch direction chosen with the pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,7 +197,7 @@ pub struct PadOutput {
     pub activate: Option<u32>,
     /// Train command to run inside the game this frame (train context only), see `TrainFn`.
     pub train: Option<TrainCmd>,
-    /// Item command of this frame (see [`ItemFn`]); only the aim is set while no button is pressed.
+    /// Item command of this frame (see [`ItemFn`]); `held` and `delta` follow the buttons and the stick.
     pub item: ItemCmd,
 }
 
@@ -671,7 +673,11 @@ impl PadMapper {
         let item = ItemCmd {
             use_item: in_world && rt && !self.item_prev[0],
             swap: if in_world && rb && !self.item_prev[1] { if i.alt { -1 } else { 1 } } else { 0 },
-            aim: radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m)),
+            held: rt,
+            delta: radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| {
+                let s = CURSOR_SPEED * m.powf(CURSOR_EXPONENT);
+                (d.0 * s, -d.1 * s)
+            }),
         };
         self.item_prev = [rt, rb];
         // While the focus drives the menu the DS D-pad is not forwarded: the pen click does the job
@@ -1320,19 +1326,35 @@ mod tests {
         for i in [PadInput { train: true, ..rt }, PadInput { menu_screen: true, ..rt }, PadInput { message: true, ..rt }, PadInput { pen: true, ..rt }] {
             let mut m = walker();
             run(&mut m, PadInput { menu_screen: i.menu_screen, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 1);
-            assert_eq!(m.frame(&i).item, ItemCmd { aim: (0.0, 0.0), ..Default::default() }, "{i:?}");
+            assert!(!m.frame(&i).item.use_item, "{i:?}");
         }
     }
 
     #[test]
-    fn the_item_aim_is_the_right_stick_with_its_dead_zone() {
+    fn the_item_pen_delta_is_the_free_cursor_step_of_the_right_stick() {
         let mut m = walker();
-        assert_eq!(m.frame(&PadInput::default()).item.aim, (0.0, 0.0));
-        assert_eq!(m.frame(&PadInput { cursor: (0.1, 0.1), ..Default::default() }).item.aim, (0.0, 0.0));
-        let a = m.frame(&PadInput { cursor: (0.0, 1.0), ..Default::default() }).item.aim;
-        assert!(a.0.abs() < 1e-6 && (a.1 - 1.0).abs() < 1e-6, "{a:?}");
-        let a = m.frame(&PadInput { cursor: (0.6, 0.0), ..Default::default() }).item.aim;
-        assert!(a.0 > 0.4 && a.0 < 0.6 && a.1 == 0.0, "{a:?}");
+        assert_eq!(m.frame(&PadInput::default()).item.delta, (0.0, 0.0));
+        assert_eq!(m.frame(&PadInput { cursor: (0.1, 0.1), ..Default::default() }).item.delta, (0.0, 0.0));
+        // Full tilt up: CURSOR_SPEED pixels toward the top of the screen (y down: negative).
+        let d = m.frame(&PadInput { cursor: (0.0, 1.0), ..Default::default() }).item.delta;
+        assert!(d.0.abs() < 1e-5 && (d.1 + CURSOR_SPEED).abs() < 1e-4, "{d:?}");
+        let d = m.frame(&PadInput { cursor: (0.6, 0.0), ..Default::default() }).item.delta;
+        assert!(d.0 > 0.0 && d.0 < CURSOR_SPEED && d.1 == 0.0, "{d:?}");
+        // The cursor really moves by the same step.
+        let mut c = walker();
+        let before = c.cursor;
+        let o = c.frame(&PadInput { cursor: (1.0, 0.0), ..Default::default() });
+        assert!((c.cursor.0 - before.0 - o.item.delta.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rt_held_is_a_level_that_survives_the_menu_context_but_not_the_train() {
+        let mut m = walker();
+        let rt = PadInput { lever_up: true, ..Default::default() };
+        assert!(m.frame(&rt).item.held);
+        assert!(run(&mut m, PadInput { menu_screen: true, ..rt }, 30).item.held, "bombchu view etc.");
+        assert!(!m.frame(&PadInput { train: true, ..rt }).item.held);
+        assert!(!m.frame(&PadInput::default()).item.held);
     }
 
     #[test]

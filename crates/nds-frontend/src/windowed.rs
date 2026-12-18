@@ -147,8 +147,8 @@ impl App {
             }
             None => self.touch().or(pad.touch),
         };
-        if let Some(f) = self.opts.item.as_mut() {
-            f(&mut self.nds, &pad.item);
+        if let Some(at) = self.opts.item.as_mut().and_then(|f| f(&mut self.nds, &pad.item)) {
+            self.pad_cursor = Some(at);
         }
         self.nds.set_input(self.keys | pad.keys, t);
         self.nds.set_mic_blow(pad.blow);
