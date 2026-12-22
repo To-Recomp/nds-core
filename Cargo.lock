@@ -642,6 +642,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "gba"
+version = "0.1.0"
+dependencies = [
+ "gba-apu",
+ "gba-ppu",
+ "nds",
+]
+
+[[package]]
+name = "gba-apu"
+version = "0.1.0"
+
+[[package]]
+name = "gba-frontend"
+version = "0.1.0"
+dependencies = [
+ "gba",
+ "gilrs",
+ "nds-frontend",
+ "png",
+ "softbuffer",
+ "winit",
+]
+
+[[package]]
+name = "gba-ppu"
+version = "0.1.0"
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

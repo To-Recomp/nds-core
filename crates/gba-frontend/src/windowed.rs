@@ -1,0 +1,288 @@
+//! winit + softbuffer window with cpal audio and frame pacing.
+use crate::headless::wav_bytes;
+use crate::input::{map_key, Poke, Script};
+use crate::pad::Gamepad;
+use crate::{FB_H, FB_W, FPS};
+use nds_frontend::audio::AudioOut;
+use nds_frontend::save::write_save;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+pub struct WindowOpts {
+    pub title: String,
+    pub scale: u32,
+    pub save_path: Option<PathBuf>,
+    pub no_audio: bool,
+    pub stats: bool,
+    pub fullscreen: bool,
+    /// Emulation speed against real time (1.0 = real time, 0 = as fast as possible, no sound); Tab held = 4x.
+    pub speed: f64,
+    /// Scripted input instead of keyboard and pad (reproducible runs and tests); `frames` and `pokes` as in headless runs.
+    pub script: Option<Script>,
+    pub pokes: Vec<Poke>,
+    /// Exit after this many frames.
+    pub max_frames: Option<u64>,
+    /// Write every audio sample handed to the sound device (32768 Hz stereo, before resampling) here on exit.
+    pub wav: Option<PathBuf>,
+}
+
+impl Default for WindowOpts {
+    fn default() -> Self {
+        WindowOpts {
+            title: "gba".into(),
+            scale: 4,
+            save_path: None,
+            no_audio: false,
+            stats: false,
+            fullscreen: false,
+            speed: 1.0,
+            script: None,
+            pokes: Vec::new(),
+            max_frames: None,
+            wav: None,
+        }
+    }
+}
+
+struct App {
+    gba: gba::Gba,
+    opts: WindowOpts,
+    window: Option<Arc<Window>>,
+    surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    ctx: Option<softbuffer::Context<Arc<Window>>>,
+    audio: Option<AudioOut>,
+    pad: Option<Gamepad>,
+    keys: u16,
+    alt: bool,
+    fast_key: bool,
+    cur_speed: f64,
+    next_frame: Instant,
+    last_frame: Instant,
+    max_gap: Duration,
+    stat_t: Instant,
+    stat_frames: u32,
+    abuf: Vec<i16>,
+    recorded: Vec<i16>,
+    frames: u64,
+    next_poke: usize,
+}
+
+impl App {
+    fn frame(&mut self) {
+        self.frames += 1;
+        while self.next_poke < self.opts.pokes.len() && self.opts.pokes[self.next_poke].frame <= self.frames {
+            let p = self.opts.pokes[self.next_poke];
+            self.gba.bus.write8(p.addr, p.val);
+            self.next_poke += 1;
+        }
+        let keys = match self.opts.script.as_mut() {
+            Some(s) => s.keys_at(self.frames),
+            None => self.keys | self.pad.as_mut().map_or(0, |p| p.poll()),
+        };
+        self.gba.set_keys(keys);
+        let now = Instant::now();
+        self.max_gap = self.max_gap.max(now - self.last_frame);
+        self.last_frame = now;
+        self.gba.run_frame();
+        self.abuf.clear();
+        self.gba.drain_audio(&mut self.abuf);
+        if let (Some(a), true) = (&self.audio, self.cur_speed == 1.0) {
+            a.push(&self.abuf);
+        }
+        if self.opts.wav.is_some() {
+            self.recorded.extend_from_slice(&self.abuf);
+        }
+        if self.gba.bus.save_dirty() {
+            if let (Some(p), Some(s)) = (&self.opts.save_path, self.gba.save_data()) {
+                write_save(p, s);
+            }
+        }
+        self.stat_frames += 1;
+        if self.opts.stats && self.stat_t.elapsed() >= Duration::from_secs(2) {
+            let audio = self.audio.as_ref().map_or(String::new(), |a| {
+                let c = a.counters();
+                format!(
+                    ", audio queue {} ms, underrun {} frames, dropped {} frames",
+                    a.queued() * 1000 / gba::SAMPLE_RATE as usize,
+                    c.underrun_frames.load(Ordering::Relaxed),
+                    c.dropped_frames.load(Ordering::Relaxed)
+                )
+            });
+            eprintln!(
+                "{:.2} fps, longest frame interval {:.1} ms{audio}, frame {}",
+                self.stat_frames as f64 / self.stat_t.elapsed().as_secs_f64(),
+                self.max_gap.as_secs_f64() * 1000.0,
+                self.frames
+            );
+            self.stat_t = Instant::now();
+            self.stat_frames = 0;
+            self.max_gap = Duration::ZERO;
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        if let Some(w) = &self.window {
+            let on = w.fullscreen().is_some();
+            w.set_fullscreen((!on).then_some(Fullscreen::Borderless(None)));
+        }
+    }
+
+    fn present(&mut self) {
+        let (Some(w), Some(surf)) = (&self.window, &mut self.surface) else { return };
+        let sz = w.inner_size();
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) else { return };
+        if surf.resize(nw, nh).is_err() {
+            return;
+        }
+        let Ok(mut buf) = surf.buffer_mut() else { return };
+        let fb = self.gba.frame();
+        let scale = (sz.width as usize / FB_W).min(sz.height as usize / FB_H).max(1);
+        let (ox, oy) = ((sz.width as usize).saturating_sub(FB_W * scale) / 2, (sz.height as usize).saturating_sub(FB_H * scale) / 2);
+        buf.fill(0);
+        for y in 0..FB_H * scale {
+            let dy = oy + y;
+            if dy >= sz.height as usize {
+                break;
+            }
+            for x in 0..FB_W * scale {
+                let dx = ox + x;
+                if dx < sz.width as usize {
+                    buf[dy * sz.width as usize + dx] = fb[(y / scale) * FB_W + x / scale];
+                }
+            }
+        }
+        let _ = buf.present();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(self.opts.title.clone())
+            .with_inner_size(LogicalSize::new((FB_W as u32 * self.opts.scale) as f64, (FB_H as u32 * self.opts.scale) as f64));
+        let attrs = if self.opts.fullscreen { attrs.with_fullscreen(Some(Fullscreen::Borderless(None))) } else { attrs };
+        let w = Arc::new(el.create_window(attrs).expect("window"));
+        let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer context");
+        self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("softbuffer surface"));
+        self.ctx = Some(ctx);
+        self.window = Some(w);
+        self.next_frame = Instant::now();
+        self.last_frame = self.next_frame;
+        el.set_control_flow(ControlFlow::Poll);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        match ev {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Focused(false) => {
+                self.keys = 0;
+                self.alt = false;
+                self.fast_key = false;
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(c) = event.physical_key {
+                    let pressed = event.state == ElementState::Pressed;
+                    match c {
+                        KeyCode::AltLeft | KeyCode::AltRight => self.alt = pressed,
+                        KeyCode::Tab => self.fast_key = pressed,
+                        KeyCode::F11 | KeyCode::Enter if pressed && !event.repeat && (c == KeyCode::F11 || self.alt) => {
+                            self.toggle_fullscreen();
+                            return;
+                        }
+                        _ => {}
+                    }
+                    let k = map_key(c);
+                    if event.state == ElementState::Pressed {
+                        self.keys |= k;
+                    } else {
+                        self.keys &= !k;
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => self.present(),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        let speed = if self.fast_key { 4.0 } else { self.opts.speed };
+        if speed != self.cur_speed {
+            self.cur_speed = speed;
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+            self.next_frame = now;
+        }
+        if now >= self.next_frame {
+            // Unlimited speed runs frames for ~10 ms per wake-up so the window keeps being served.
+            let end = now + Duration::from_millis(10);
+            loop {
+                if self.opts.max_frames.is_some_and(|m| self.frames >= m) {
+                    el.exit();
+                    return;
+                }
+                self.frame();
+                if speed > 0.0 {
+                    self.next_frame += Duration::from_secs_f64(1.0 / FPS).div_f64(speed);
+                    if self.next_frame + Duration::from_millis(100) < now {
+                        self.next_frame = now;
+                    }
+                    break;
+                }
+                if Instant::now() >= end {
+                    break;
+                }
+            }
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+pub fn run_windowed(gba: gba::Gba, opts: WindowOpts) -> Result<(), String> {
+    let audio = if opts.no_audio { None } else { AudioOut::new() };
+    let el = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut app = App {
+        gba,
+        opts,
+        window: None,
+        surface: None,
+        ctx: None,
+        audio,
+        pad: Gamepad::new(),
+        keys: 0,
+        alt: false,
+        fast_key: false,
+        cur_speed: 1.0,
+        next_frame: Instant::now(),
+        last_frame: Instant::now(),
+        max_gap: Duration::ZERO,
+        stat_t: Instant::now(),
+        stat_frames: 0,
+        abuf: Vec::new(),
+        recorded: Vec::new(),
+        frames: 0,
+        next_poke: 0,
+    };
+    app.opts.pokes.sort_by_key(|p| p.frame);
+    el.run_app(&mut app).map_err(|e| e.to_string())?;
+    if let Some(p) = &app.opts.wav {
+        std::fs::write(p, wav_bytes(&app.recorded)).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}

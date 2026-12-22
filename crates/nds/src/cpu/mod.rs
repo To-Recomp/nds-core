@@ -102,6 +102,13 @@ pub trait Mem {
     /// CP15 c7 invalidate operations.
     fn invalidate_cache(&mut self, _instr: bool, _data: bool) {}
     fn add_cycles(&mut self, n: u32);
+    /// GBA lifted code, between two instructions of a block: true when the interpreter would now leave its inner loop
+    /// (slice end, halt request) or take an interrupt, so the block must return at this instruction boundary and let
+    /// the dispatcher decide. Keeps recompiled and interpreted runs cycle- and event-exact.
+    #[inline]
+    fn must_yield(&self, _cpsr: u32) -> bool {
+        false
+    }
     fn set_itcm(&mut self, enabled: bool, size: u32);
     fn set_dtcm(&mut self, enabled: bool, base: u32, size: u32);
 }
@@ -203,6 +210,8 @@ pub struct Cpu {
     pub crashed: bool,
     pub fault_pc: u32,
     pub(crate) v5: bool,
+    /// GBA mode: SWI numbers follow the GBA BIOS table (`hle/gba.rs`) instead of the DS one.
+    pub gba: bool,
     bank_sp: [u32; 6],
     bank_lr: [u32; 6],
     spsr: [u32; 6],
@@ -227,6 +236,7 @@ impl Cpu {
             crashed: false,
             fault_pc: 0,
             v5: id == CpuId::Arm9,
+            gba: false,
             bank_sp: [0; 6],
             bank_lr: [0; 6],
             spsr: [0; 6],
@@ -237,6 +247,13 @@ impl Cpu {
             tcm_synced: id == CpuId::Arm7,
             next_seq: u32::MAX,
         }
+    }
+
+    /// ARM7TDMI of a Game Boy Advance (ARMv4T, GBA BIOS HLE). Same state and interpreter as the DS ARM7.
+    pub fn new_gba() -> Self {
+        let mut c = Cpu::new(CpuId::Arm7);
+        c.gba = true;
+        c
     }
 
     /// Set pc (bit0 = Thumb) and SP values for system/irq/svc modes as the BIOS boot code would.
@@ -801,6 +818,26 @@ impl Cpu {
         } else {
             ARM7_IRQ_RET
         }
+    }
+
+    /// A recompiled block returned `next` (bit0 = Thumb): continue there, sequential fetch state as the interpreter leaves it.
+    #[inline]
+    pub fn block_done(&mut self, next: u32) {
+        self.set_pc_state(next);
+        let size = if next & 1 != 0 { 2 } else { 4 };
+        // A taken branch charged its target (`branch_fetch`), which leaves `next_seq` one instruction past it.
+        if self.next_seq != (next & !1).wrapping_add(size) {
+            self.next_seq = next & !1;
+        }
+    }
+
+    /// Lifted code: charge the fetch of a taken branch's target exactly like the interpreter's branch refill.
+    /// `seq_after` is the address following the branch instruction (where the interpreter's fetch stream stood).
+    #[inline]
+    pub fn branch_fetch<M: Mem>(&mut self, m: &mut M, target: u32, seq_after: u32) {
+        self.next_seq = seq_after;
+        let size = if target & 1 != 0 { 2 } else { 4 };
+        self.fetch_cost(m, target & !1, size);
     }
 
     /// Execute one instruction (or the HLE IRQ-return stub). Does not check IRQs or halt state.

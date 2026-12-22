@@ -9,6 +9,7 @@
 //! (see [`volume_table`] for the SND driver's decibel -> channel volume table).
 
 mod decomp;
+mod gba;
 
 use crate::cpu::{Cpu, Mem};
 use crate::iface::CpuId;
@@ -43,6 +44,9 @@ impl Cpu {
     /// HLE BIOS call. `num` is the SWI number (ARM: comment bits 23..16, Thumb: low byte).
     /// Returns false if the SWI is blocked waiting for an interrupt and must be re-executed.
     pub fn swi<M: Mem>(&mut self, m: &mut M, num: u32) -> bool {
+        if self.gba {
+            return self.swi_gba(m, num);
+        }
         let id = self.id;
         match num & 0xFF {
             0x03 => {

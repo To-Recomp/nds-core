@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nds", "crates/nds-lift", "crates/nds-frontend", "crates/lift-smoke", "crates/nds-romcfg"]
+members = ["crates/gba", "crates/gba-ppu", "crates/gba-apu", "crates/gba-frontend", "crates/nds", "crates/nds-lift", "crates/nds-frontend", "crates/lift-smoke", "crates/nds-romcfg"]
 
 [workspace.package]
 edition = "2021"

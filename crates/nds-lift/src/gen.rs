@@ -28,12 +28,77 @@ pub struct Options {
     pub blocks_per_file: usize,
     pub overlays: bool,
     pub arm7: bool,
+    /// Keep only blocks whose entry (`pc`, bit 0 = Thumb) is in this set (coverage-driven lifting, see
+    /// [`parse_coverage`]); `None` keeps every discovered block.
+    pub only: Option<HashSet<u32>>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_blocks: None, heuristics: true, blocks_per_file: 600, overlays: true, arm7: true }
+        Options { max_blocks: None, heuristics: true, blocks_per_file: 600, overlays: true, arm7: true, only: None }
     }
+}
+
+/// What the generated code is instantiated for: the concrete bus, the block function type and the provider trait.
+pub struct Target {
+    pub bus: &'static str,
+    pub block_fn: &'static str,
+    /// Source of `impl <Provider> for Lifted`, using `lookup(arm7, pc, hash)` and `mix_key`.
+    pub provider_impl: &'static str,
+    /// Emit the fetch charge of taken branches so cycle counts equal the interpreter's (the DS keeps its older timing).
+    pub charge_taken: bool,
+    /// Between two instructions of a block, return when the machine would leave its interpreter loop or take an interrupt
+    /// (`Mem::must_yield`), so lifted and interpreted runs are exact to the instruction (GBA).
+    pub yield_checks: bool,
+}
+
+impl Target {
+    pub const NDS: Target = Target {
+        charge_taken: false,
+        yield_checks: false,
+        bus: "nds::bus::Bus",
+        block_fn: "nds::BlockFn",
+        provider_impl: "
+impl nds::CodeProvider for Lifted {
+    #[inline]
+    fn find(&self, cpu: nds::CpuId, pc: u32, page_hash: u64) -> Option<nds::BlockFn> {
+        let arm7 = cpu == nds::CpuId::Arm7;
+        let key = mix_key(pc, page_hash) ^ ((arm7 as u64) << 1);
+        let slot = &self.cache[(key.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> (64 - CACHE_BITS)) as usize];
+        let (k, f) = slot.get();
+        if k == key {
+            return f;
+        }
+        let f = lookup(arm7, pc, page_hash);
+        slot.set((key, f));
+        f
+    }
+}
+",
+    };
+    /// Game Boy Advance: one CPU (table 1, ARMv4T); ROM code only.
+    pub const GBA: Target = Target {
+        charge_taken: true,
+        yield_checks: true,
+        bus: "gba::Bus",
+        block_fn: "gba::BlockFn",
+        provider_impl: "
+impl gba::CodeProvider for Lifted {
+    #[inline]
+    fn find(&self, pc: u32, page_hash: u64) -> Option<gba::BlockFn> {
+        let key = mix_key(pc, page_hash);
+        let slot = &self.cache[(key.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> (64 - CACHE_BITS)) as usize];
+        let (k, f) = slot.get();
+        if k == key {
+            return f;
+        }
+        let f = lookup(true, pc, page_hash);
+        slot.set((key, f));
+        f
+    }
+}
+",
+    };
 }
 
 /// One memory image to lift.
@@ -265,7 +330,7 @@ fn lift_all(srcs: &[Src], opts: &Options, report: &mut Report) -> Vec<Item> {
         let list = &mut ptrs[s.cpu7 as usize];
         for c in s.code.chunks_exact(4) {
             let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-            if matches!(w >> 24, 2 | 3) {
+            if matches!(w >> 24, 2 | 3 | 8) {
                 list.push(w);
             }
         }
@@ -344,15 +409,69 @@ fn lift_all(srcs: &[Src], opts: &Options, report: &mut Report) -> Vec<Item> {
         report.image_bytes += ir.size;
         report.images.push(ir);
     }
+    if let Some(only) = &opts.only {
+        items.retain(|it| only.contains(&it.spec.pc));
+    }
     items
 }
 
 /// Generate all files. Returns the report.
 pub fn generate(rom: &Rom, out_dir: &Path, opts: &Options) -> io::Result<Report> {
+    generate_srcs(sources(rom, opts), out_dir, opts, &Target::NDS)
+}
+
+/// Parse a GBA coverage file (`gba::Gba::coverage_text`: lines `start end a|t`, hex addresses of the first and last
+/// executed instruction of a run, ARM or Thumb) into the set of instruction addresses (bit 0 = Thumb) for
+/// [`Options::only`]. `#` starts a comment.
+pub fn parse_coverage(text: &str) -> Result<HashSet<u32>, String> {
+    let mut set = HashSet::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let bad = || format!("coverage line {}: want `start end a|t`", n + 1);
+        let mut it = line.split_whitespace();
+        let hex = |t: Option<&str>| t.and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok()).ok_or_else(bad);
+        let (a, b) = (hex(it.next())?, hex(it.next())?);
+        let thumb = match it.next() {
+            Some("a") => false,
+            Some("t") => true,
+            _ => return Err(bad()),
+        };
+        let (step, mut pc) = (if thumb { 2 } else { 4 }, a & !1);
+        while pc <= b & !1 && b - pc < 0x0200_0000 {
+            set.insert(pc | thumb as u32);
+            pc += step;
+        }
+    }
+    Ok(set)
+}
+
+/// Lift a Game Boy Advance cartridge image (ROM code at 0x08000000, entry point 0x08000000).
+pub fn generate_gba(rom: &[u8], out_dir: &Path, opts: &Options) -> io::Result<Report> {
+    generate_srcs(gba_sources(rom), out_dir, opts, &Target::GBA)
+}
+
+/// The cartridge as one ARMv4T image. Runtime code copied to RAM is not lifted: it runs on the interpreter.
+pub fn gba_sources(rom: &[u8]) -> Vec<Src> {
+    vec![Src {
+        cpu7: true,
+        name: "gba".into(),
+        base: 0x0800_0000,
+        code: rom.to_vec(),
+        bss: 0,
+        entries: vec![0x0800_0000],
+        spec_entries: vec![],
+        alt_pages: vec![],
+        ctx: Vec::new(),
+    }]
+}
+
+fn generate_srcs(srcs: Vec<Src>, out_dir: &Path, opts: &Options, target: &Target) -> io::Result<Report> {
     std::fs::create_dir_all(out_dir)?;
     let mut report = Report::default();
     let t0 = Instant::now();
-    let srcs = sources(rom, opts);
     let mut items = lift_all(&srcs, opts, &mut report);
     report.discover_secs = t0.elapsed().as_secs_f64();
     items.sort_by_key(|it| (it.cpu7, it.spec.pc, it.hash));
@@ -429,7 +548,7 @@ pub fn generate(rom: &Rom, out_dir: &Path, opts: &Options) -> io::Result<Report>
         for &fi in &funcs_in_chunk[ci] {
             let it = &items[fi];
             let blk = Block { insns: &it.spec.insns, next: it.spec.next };
-            s.push_str(&emit_block(&format!("b{fi}"), &blk, !it.cpu7));
+            s.push_str(&emit_block(&format!("b{fi}"), &blk, !it.cpu7, target.charge_taken, target.yield_checks));
         }
         let _ = write!(s, "pub static T: [(u32,u64,LiftFn);{}] = [\n", table.len());
         for en in table {
@@ -521,7 +640,7 @@ pub fn lookup(arm7: bool, pc: u32, page_hash: u64) -> Option<LiftFn> {
     let mut top = String::new();
     top.push_str("// @generated by nds-lift from copyrighted ROM data: never commit.\n");
     top.push_str("#[allow(unused_imports)]\nuse nds::cpu::{Cpu, Mem};\n");
-    top.push_str("type LiftBus = nds::bus::Bus;\ntype LiftFn = nds::BlockFn;\n");
+    let _ = writeln!(top, "type LiftBus = {};\ntype LiftFn = {};", target.bus, target.block_fn);
     top.push_str(RT_SOURCE);
     top.push_str("include!(\"chunks.rs\");\n");
     top.push_str(
@@ -539,24 +658,9 @@ impl Default for Lifted {
         Lifted { cache: (0..1usize << CACHE_BITS).map(|_| std::cell::Cell::new((0, None))).collect() }
     }
 }
-
-impl nds::CodeProvider for Lifted {
-    #[inline]
-    fn find(&self, cpu: nds::CpuId, pc: u32, page_hash: u64) -> Option<nds::BlockFn> {
-        let arm7 = cpu == nds::CpuId::Arm7;
-        let key = mix_key(pc, page_hash) ^ ((arm7 as u64) << 1);
-        let slot = &self.cache[(key.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> (64 - CACHE_BITS)) as usize];
-        let (k, f) = slot.get();
-        if k == key {
-            return f;
-        }
-        let f = lookup(arm7, pc, page_hash);
-        slot.set((key, f));
-        f
-    }
-}
 ",
     );
+    top.push_str(target.provider_impl);
     std::fs::write(out_dir.join("lifted.rs"), &top)?;
     report.files = chunks.len() + 2;
     report.source_bytes = total_src + root.len() + top.len();
@@ -577,4 +681,38 @@ pub fn lifted_keys(rom: &Rom, opts: &Options) -> Vec<(bool, u32, u64)> {
         }
     }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_runs_expand_to_instruction_addresses_with_the_thumb_bit() {
+        let set = parse_coverage("08000000 0800000c a # three ARM insns... four\n08000100 08000104 t\n\n").unwrap();
+        assert_eq!(set.len(), 4 + 3);
+        assert!(set.contains(&0x0800_0000) && set.contains(&0x0800_000C) && !set.contains(&0x0800_0010));
+        assert!(set.contains(&0x0800_0101) && set.contains(&0x0800_0105) && !set.contains(&0x0800_0100));
+        assert!(parse_coverage("08000000 08000004").is_err());
+        assert!(parse_coverage("zz 08000004 a").is_err());
+    }
+
+    /// `only` keeps exactly the blocks whose entry is listed.
+    #[test]
+    fn gba_generation_is_restricted_to_covered_entries() {
+        let mut rom = Vec::new();
+        for w in [0xE3A0_0001u32, 0xEAFF_FFFE] {
+            rom.extend_from_slice(&w.to_le_bytes()); // mov r0,#1 ; b .
+        }
+        rom.resize(0x2000, 0);
+        let dir = std::env::temp_dir().join(format!("nds-lift-only-{}", std::process::id()));
+        let all = generate_gba(&rom, &dir, &Options::default()).unwrap().blocks;
+        assert!(all >= 1);
+        let mut o = Options::default();
+        o.only = Some(HashSet::new());
+        assert_eq!(generate_gba(&rom, &dir, &o).unwrap().blocks, 0);
+        o.only = Some(parse_coverage("08000000 08000004 a").unwrap());
+        assert_eq!(generate_gba(&rom, &dir, &o).unwrap().blocks, all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

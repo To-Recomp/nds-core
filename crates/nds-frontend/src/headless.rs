@@ -80,13 +80,15 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     v
 }
 
-/// Fork-based machine snapshots for the interactive driver. `snapshot` forks a frozen copy of the whole
+/// Fork-based machine snapshots for the interactive driver (Unix only). `snapshot` forks a frozen copy of the whole
 /// process that sleeps on a FIFO; `restore` wakes it (it re-forks a fresh holder so the snapshot is reusable)
 /// and the calling process `_exit`s. The woken copy inherits stdin/stdout, so the client just keeps talking.
+#[cfg(unix)]
 fn snap_fifo(name: &str) -> std::ffi::CString {
     std::ffi::CString::new(format!("/tmp/nds_snap_{name}")).unwrap()
 }
 
+#[cfg(unix)]
 fn snapshot(name: &str) {
     let path = snap_fifo(name);
     unsafe {
@@ -105,6 +107,7 @@ fn snapshot(name: &str) {
 }
 
 /// Child side: sleep until woken; 'k' exits, anything else resumes as the active machine.
+#[cfg(unix)]
 unsafe fn hold_snapshot(path: &std::ffi::CStr) {
     loop {
         let fd = libc::open(path.as_ptr(), libc::O_RDONLY);
@@ -124,6 +127,7 @@ unsafe fn hold_snapshot(path: &std::ffi::CStr) {
     }
 }
 
+#[cfg(unix)]
 fn restore(name: &str) -> bool {
     let path = snap_fifo(name);
     unsafe {
@@ -373,16 +377,20 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 }
                 println!("ok");
             }
+            #[cfg(unix)]
             ["snap", name] => {
                 snapshot(name);
                 println!("ok snap {name}");
             }
+            #[cfg(unix)]
             ["restore", name] => {
                 // On success this process exits and the woken snapshot (which replies "ok snap") takes over.
                 if !restore(name) {
                     println!("? no snapshot {name}");
                 }
             }
+            #[cfg(not(unix))]
+            ["snap", _] | ["restore", _] => println!("? snapshots need fork(): Unix only"),
             ["callfn", a, rest @ ..] => {
                 let args: Vec<u32> = rest.iter().map(|x| num(x) as u32).collect();
                 match nds.debug_call9(num(a) as u32, &args, 20_000_000) {

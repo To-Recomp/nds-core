@@ -1,4 +1,5 @@
 //! `nds-lift gen <rom> <out_dir> [--max-blocks N] [--no-heuristics] [--no-overlays] [--no-arm7] [--blocks-per-file N]`
+//! `nds-lift gba-gen <rom.gba> <out_dir> [--max-blocks N] [--no-heuristics] [--blocks-per-file N]` (Game Boy Advance)
 //! `nds-lift info <rom>`
 //! `nds-lift cover <rom> --frames N` (interpreter dispatch coverage by the lifted set, no rustc)
 //! `nds-lift verify <rom> --frames N [--max-blocks N] [--work DIR]`
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: nds-lift gen <rom.nds> <out_dir> [--max-blocks N] [--no-heuristics] [--no-overlays] [--no-arm7] [--blocks-per-file N]\n       nds-lift info <rom.nds>\n       nds-lift cover <rom.nds> --frames N\n       nds-lift verify <rom.nds> --frames N [--max-blocks N] [--work DIR]");
+    eprintln!("usage: nds-lift gen <rom.nds> <out_dir> [--max-blocks N] [--no-heuristics] [--no-overlays] [--no-arm7] [--blocks-per-file N]\n       nds-lift gba-gen <rom.gba> <out_dir> [--max-blocks N] [--no-heuristics] [--blocks-per-file N]\n       nds-lift info <rom.nds>\n       nds-lift cover <rom.nds> --frames N\n       nds-lift verify <rom.nds> --frames N [--max-blocks N] [--work DIR]");
     ExitCode::from(2)
 }
 
@@ -38,6 +39,26 @@ fn main() -> ExitCode {
         i += 1;
     }
     let Some(rom_path) = pos.first() else { return usage() };
+    if cmd == "gba-gen" {
+        let Some(out) = pos.get(1) else { return usage() };
+        let bytes = match std::fs::read(rom_path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{rom_path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match gen::generate_gba(&bytes, std::path::Path::new(out), &opts) {
+            Ok(r) => {
+                print!("{r}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("gba-gen: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let bytes = match std::fs::read(rom_path) {
         Ok(b) => b,
         Err(e) => {

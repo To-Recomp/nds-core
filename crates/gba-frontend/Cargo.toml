@@ -1,0 +1,12 @@
+[package]
+name = "gba-frontend"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gba = { path = "../gba" }
+nds-frontend = { path = "../nds-frontend" }
+winit = "0.30"
+softbuffer = "0.4"
+png = "0.17"
+gilrs = "0.11"

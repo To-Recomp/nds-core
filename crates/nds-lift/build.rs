@@ -135,7 +135,7 @@ fn main() {
             }
             let next = a | thumb as u32;
             let blk = codegen::Block { insns: &insns, next };
-            src.push_str(&codegen::emit_block(&format!("c{n}"), &blk, v5));
+            src.push_str(&codegen::emit_block(&format!("c{n}"), &blk, v5, false, false));
             let ws: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
             let _ = writeln!(table, "Case {{ thumb: {thumb}, v5: {v5}, words: &[{}], f: c{n}::<Fake> }},", ws.join(","));
             n += 1;
@@ -168,7 +168,7 @@ fn main() {
             }
             let next = a | thumb as u32;
             let blk = codegen::Block { insns: &insns, next };
-            src.push_str(&codegen::emit_block(&format!("c{n}"), &blk, v5));
+            src.push_str(&codegen::emit_block(&format!("c{n}"), &blk, v5, false, false));
             let ws: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
             let _ = writeln!(table, "Case {{ thumb: {thumb}, v5: {v5}, words: &[{}], f: c{n}::<Fake> }},", ws.join(","));
             n += 1;

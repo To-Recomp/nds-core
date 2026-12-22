@@ -23,11 +23,17 @@ struct Em {
     /// A statement needing exact cycle ordering was emitted while `ticks` was negative.
     bad: bool,
     impure: bool,
+    /// Charge the fetch of a taken branch's target like the interpreter (`Cpu::branch_fetch`).
+    charge: bool,
+    /// Address just after the instruction being emitted (the interpreter's sequential-fetch state at a branch).
+    end: u32,
+    /// GBA: the interpreter can stop between the two halfwords of a fused Thumb BL (`Mem::must_yield`).
+    yields: bool,
 }
 
 impl Em {
     fn new(bias: i32) -> Self {
-        Em { lines: Vec::new(), ticks: bias, bad: false, impure: false }
+        Em { lines: Vec::new(), ticks: bias, bad: false, impure: false, charge: false, end: 0, yields: false }
     }
     fn t(&mut self, n: u32) {
         self.ticks += n as i32;
@@ -50,6 +56,19 @@ impl Em {
         self.flush();
         self.impure = true;
         self.lines.push(s.into());
+    }
+    /// Return at a taken control transfer (branch, `bx`, load/move to pc).
+    fn ret_taken(&mut self, e: impl Into<String>) {
+        if self.charge {
+            self.flush();
+            self.impure = true;
+            self.lines.push(format!("let nx = {};", e.into()));
+            let end = self.end;
+            self.lines.push(format!("c.branch_fetch(m,nx,{end:#x}u32);"));
+            self.lines.push("return nx;".into());
+        } else {
+            self.ret(e);
+        }
     }
     fn ret(&mut self, e: impl Into<String>) {
         self.flush();
@@ -97,14 +116,22 @@ pub struct Block<'a> {
 }
 
 /// Emit `pub fn <name><M: Mem>(c: &mut Cpu, m: &mut M) -> u32 { ... }`.
-pub fn emit_block(name: &str, b: &Block, v5: bool) -> String {
+pub fn emit_block(name: &str, b: &Block, v5: bool, charge_taken: bool, yield_checks: bool) -> String {
     let mut em = Em::new(0);
+    em.charge = charge_taken;
+    em.yields = yield_checks;
     let first = &b.insns[0];
     em.i(format!("c.fetch_cost(m,{},{});", k(first.addr), if first.thumb { 2 } else { 4 }));
     let mut ended = false;
-    for ins in b.insns {
+    for (n, ins) in b.insns.iter().enumerate() {
         if ended {
             break;
+        }
+        if yield_checks && n > 0 {
+            // The interpreter re-checks the slice end and interrupts after every instruction.
+            em.flush();
+            em.impure = true;
+            em.lines.push(format!("if m.must_yield(c.cpsr) {{ return {}; }}", k(ins.addr | ins.thumb as u32)));
         }
         ended = emit_insn(&mut em, ins, v5);
     }
@@ -123,6 +150,7 @@ pub fn emit_block(name: &str, b: &Block, v5: bool) -> String {
 
 /// Returns true when execution can never continue past this instruction (unconditional terminal).
 fn emit_insn(em: &mut Em, i: &Insn, v5: bool) -> bool {
+    em.end = i.addr.wrapping_add(i.size);
     if i.thumb {
         em.t(1);
         let term = emit_thumb(em, i, v5);
@@ -133,10 +161,14 @@ fn emit_insn(em: &mut Em, i: &Insn, v5: bool) -> bool {
     }
     // Conditional ARM instruction: cond-fail costs one cycle; the passing path's first tick is shared.
     let mut sub = Em::new(-1);
+    sub.charge = em.charge;
+    sub.end = em.end;
     let term = emit_arm_body(&mut sub, i, v5);
     sub.flush();
     if sub.bad {
         let mut sub = Em::new(0);
+        sub.charge = em.charge;
+        sub.end = em.end;
         let _ = emit_arm_body(&mut sub, i, v5);
         sub.flush();
         em.flush();
@@ -195,7 +227,7 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
             let Flow::Call(t) = i.flow else { unreachable!() };
             em.p(format!("c.r[14]={};", k(a.wrapping_add(4))));
             em.t(2);
-            em.ret(k(t));
+            em.ret_taken(k(t));
             true
         }
         ArmOp::Branch => {
@@ -207,7 +239,7 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 em.p(format!("c.r[14]={};", k(a.wrapping_add(4))));
             }
             em.t(2);
-            em.ret(k(t));
+            em.ret_taken(k(t));
             true
         }
         ArmOp::Swi => {
@@ -341,7 +373,7 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
             let v = ra(raw & 0xF, a);
             em.t(1);
             em.t(2);
-            em.ret(v);
+            em.ret_taken(v);
             true
         }
         ArmOp::Blx => {
@@ -350,7 +382,7 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
             em.p(format!("c.r[14]={};", k(a.wrapping_add(4))));
             em.t(1);
             em.t(2);
-            em.ret("t");
+            em.ret_taken("t");
             true
         }
         ArmOp::Clz => {
@@ -506,7 +538,7 @@ fn arm_data(em: &mut Em, i: &Insn) -> bool {
             em.ret("c.pc_state()");
         } else {
             em.t(2);
-            em.ret("res & !3u32");
+            em.ret_taken("res & !3u32");
         }
         return true;
     }
@@ -671,7 +703,7 @@ fn arm_single(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 em.p("c.set_reg(15,v);");
                 em.ret("c.pc_state()");
             } else {
-                em.ret(wpc("v", v5, false));
+                em.ret_taken(wpc("v", v5, false));
             }
             return true;
         }
@@ -745,7 +777,7 @@ fn arm_block(em: &mut Em, i: &Insn, v5: bool) -> bool {
             if s || !v5 {
                 em.ret("c.pc_state()");
             } else {
-                em.ret("v15");
+                em.ret_taken("v15");
             }
             return true;
         }
@@ -884,7 +916,7 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                     let v = format!("{}.wrapping_add({sv})", tget(rd, a));
                     if rd == 15 {
                         em.t(2);
-                        em.ret(format!("(({v}) & !1u32) | 1"));
+                        em.ret_taken(format!("(({v}) & !1u32) | 1"));
                         true
                     } else {
                         em.p(format!("c.r[{rd}]={v};"));
@@ -898,7 +930,7 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 2 => {
                     if rd == 15 {
                         em.t(2);
-                        em.ret(format!("(({sv}) & !1u32) | 1"));
+                        em.ret_taken(format!("(({sv}) & !1u32) | 1"));
                         true
                     } else {
                         em.p(format!("c.r[{rd}]={sv};"));
@@ -910,10 +942,10 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                         em.p(format!("let t={sv};"));
                         em.p(format!("c.r[14]={};", k(a.wrapping_add(2) | 1)));
                         em.t(2);
-                        em.ret("t");
+                        em.ret_taken("t");
                     } else {
                         em.t(2);
-                        em.ret(sv);
+                        em.ret_taken(sv);
                     }
                     true
                 }
@@ -1045,7 +1077,7 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 if extra {
                     em.i(format!("let v=c.ldr32_rot(m,{});", at(cnt)));
                     em.t(2);
-                    em.ret(wpc("v", v5, true));
+                    em.ret_taken(wpc("v", v5, true));
                     return true;
                 }
                 false
@@ -1111,7 +1143,7 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
             em.impure = true;
             em.p(format!("if {} {{", cc_expr(i.cond)));
             em.t(2);
-            em.ret(k(t));
+            em.ret_taken(k(t));
             em.p("}");
             true
         }
@@ -1125,14 +1157,14 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
         ThumbOp::B => {
             let Flow::Jump(t) = i.flow else { unreachable!() };
             em.t(2);
-            em.ret(k(t));
+            em.ret_taken(k(t));
             true
         }
         ThumbOp::BlxSuffix => {
             em.p(format!("let t=c.r[14].wrapping_add({}) & !3u32;", k((w & 0x7FF) << 1)));
             em.p(format!("c.r[14]={};", k(a.wrapping_add(2) | 1)));
             em.t(2);
-            em.ret("t");
+            em.ret_taken("t");
             true
         }
         ThumbOp::BlPrefix => {
@@ -1144,15 +1176,26 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
             em.p(format!("let t=c.r[14].wrapping_add({});", k((w & 0x7FF) << 1)));
             em.p(format!("c.r[14]={};", k(a.wrapping_add(2) | 1)));
             em.t(2);
-            em.ret("(t & !1u32) | 1");
+            em.ret_taken("(t & !1u32) | 1");
             true
         }
         ThumbOp::BlFused => {
             let Flow::Call(t) = i.flow else { unreachable!() };
+            if em.yields {
+                // Between the halfwords the interpreter holds the prefix result in lr and sits on the suffix.
+                let off = (((w << 21) as i32) >> 9) as u32;
+                em.flush();
+                em.impure = true;
+                em.lines.push(format!(
+                    "if m.must_yield(c.cpsr) {{ c.r[14]={}; return {}; }}",
+                    k(a.wrapping_add(4).wrapping_add(off)),
+                    k(a.wrapping_add(2) | 1)
+                ));
+            }
             em.p(format!("c.r[14]={};", k(a.wrapping_add(4) | 1)));
             em.t(1); // second halfword's base cycle
             em.t(2);
-            em.ret(k(t));
+            em.ret_taken(k(t));
             true
         }
     }
@@ -1177,3 +1220,33 @@ pub mod rt {
     }
 }
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GBA blocks re-check the slice end and interrupts between instructions (never after the last one); the DS target does not.
+    #[test]
+    fn yield_checks_sit_between_instructions_only_when_asked() {
+        // thumb at 0x08000000: movs r0,#1 ; movs r1,#2 ; movs r2,#3
+        let insns: Vec<Insn> = [0x2001u32, 0x2102, 0x2203].iter().enumerate().map(|(i, &raw)| decode_thumb(raw, 0x0800_0000 + 2 * i as u32, false, None)).collect();
+        let b = Block { insns: &insns, next: 0x0800_0007 };
+        let with = emit_block("b", &b, false, true, true);
+        assert_eq!(with.matches("m.must_yield(c.cpsr)").count(), 2, "{with}");
+        assert!(with.contains("if m.must_yield(c.cpsr) { return 0x8000003u32; }"), "resumes at the second instruction, Thumb bit set");
+        assert!(with.contains("if m.must_yield(c.cpsr) { return 0x8000005u32; }"));
+        assert!(!emit_block("b", &b, false, true, false).contains("must_yield"));
+    }
+
+    /// A fused Thumb BL can be interrupted between its halfwords: the prefix result is in lr and pc sits on the suffix.
+    #[test]
+    fn fused_bl_yields_between_its_halfwords() {
+        // bl +0x10 at 0x08000100: prefix 0xF000, suffix 0xF808
+        let bl = decode_thumb(0xF000, 0x0800_0100, false, Some(0xF808));
+        assert_eq!(bl.op, Op::T(ThumbOp::BlFused));
+        let b = Block { insns: &[bl], next: 0x0800_0105 };
+        let with = emit_block("b", &b, false, true, true);
+        assert!(with.contains("if m.must_yield(c.cpsr) { c.r[14]=0x8000104u32; return 0x8000103u32; }"), "{with}");
+        assert!(!emit_block("b", &b, false, true, false).contains("must_yield"));
+    }
+}
