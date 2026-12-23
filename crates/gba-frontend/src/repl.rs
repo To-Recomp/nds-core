@@ -7,6 +7,9 @@
 //! shot FILE           the current picture as PNG
 //! peek ADDR [LEN]     LEN bytes (default 16) as hex; work RAM and ROM are side-effect free, other regions read the bus
 //! poke ADDR VAL [N]   write the N-byte (1, 2, 4; default 1) little-endian VAL: a cheat
+//! watch ADDR [LEN]    log the writes into work RAM ADDR..ADDR+LEN (default 1 byte; ranges add up) during the following `run`s: the
+//!                     machine then runs on the interpreter (slower) and `run` adds one `hit` line per write (first 64) and one
+//!                     `writer` line per storing instruction (pc, Thumb flag, count, first lr); unwatch  clears the ranges
 //! regs                CPU registers and CPSR
 //! snap NAME           keep the machine (CPU, bus, devices) under NAME;  restore NAME  goes back to it
 //! wav FILE            the audio produced since the last `wav` (or the start) as a 16-bit stereo WAV
@@ -23,6 +26,44 @@ use std::io::{BufRead, Write};
 fn num(t: &str) -> Result<u32, String> {
     u32::from_str_radix(t.trim_start_matches("0x").trim_start_matches('$'), 16)
         .map_err(|_| format!("bad hex number '{t}'"))
+}
+
+/// `hit` lines for the first writes and one `writer` line per storing instruction.
+fn watch_report(hits: &[gba::WatchHit], dropped: u64) -> String {
+    use std::collections::BTreeMap;
+    use std::fmt::Write;
+    let mut s = String::new();
+    for h in hits.iter().take(64) {
+        let w = &h.write;
+        let _ = write!(
+            s,
+            "\nhit pc={:08x}{} lr={:08x} addr={:08x} n={} old={:0wd$x} new={:0wd$x} cycle={}",
+            h.pc,
+            if h.thumb { "t" } else { "a" },
+            h.lr,
+            w.addr,
+            w.n,
+            w.old,
+            w.new,
+            h.cycle,
+            wd = 2 * w.n as usize
+        );
+    }
+    let mut by: BTreeMap<(u32, bool), (u64, u32)> = BTreeMap::new();
+    for h in hits {
+        by.entry((h.pc, h.thumb)).or_insert((0, h.lr)).0 += 1;
+    }
+    for ((pc, thumb), (n, lr)) in by {
+        let _ = write!(
+            s,
+            "\nwriter pc={pc:08x}{} count={n} lr={lr:08x}",
+            if thumb { "t" } else { "a" }
+        );
+    }
+    if dropped > 0 {
+        let _ = write!(s, "\nwatch log full, {dropped} later writes dropped");
+    }
+    s
 }
 
 /// `make(save)` builds a machine (with its code provider) around the backup data, if any.
@@ -70,10 +111,13 @@ pub fn run_repl(
                 for p in gba.frame() {
                     fh = fnv1a(fh, &p.to_le_bytes());
                 }
-                Ok(format!(
+                let mut text = format!(
                     "frame={frames} fb_hash={fh:016x} audio_hash={ah:016x} pc={:08x}",
                     gba.cpu.r[15]
-                ))
+                );
+                let (hits, dropped) = gba.take_watch_log();
+                text.push_str(&watch_report(&hits, dropped));
+                Ok(text)
             }
             "shot" => {
                 write_png(
@@ -115,6 +159,23 @@ pub fn run_repl(
                 for i in 0..n {
                     gba.bus.write8(a + i, (v >> (8 * i)) as u8);
                 }
+                Ok(String::new())
+            }
+            "watch" => {
+                let a = num(t.get(1).ok_or("watch ADDR [LEN]")?)?;
+                let n = t
+                    .get(2)
+                    .map(|s| s.parse::<u32>().map_err(|_| "bad LEN"))
+                    .transpose()?
+                    .unwrap_or(1);
+                if !matches!(a >> 24, 2 | 3) || n == 0 {
+                    return Err("watch needs a work-RAM address and LEN >= 1".into());
+                }
+                gba.watch_ram(a, a.saturating_add(n));
+                Ok(String::new())
+            }
+            "unwatch" => {
+                gba.unwatch_ram();
                 Ok(String::new())
             }
             "regs" => {
@@ -188,4 +249,44 @@ pub fn run_repl(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_report_lists_hits_and_one_writer_line_per_instruction() {
+        let w = |pc, thumb, addr, old, new| gba::WatchHit {
+            pc,
+            thumb,
+            lr: 0x0800_1235,
+            write: gba::RamWrite {
+                addr,
+                n: 2,
+                old,
+                new,
+            },
+            cycle: 7,
+        };
+        let hits = [
+            w(0x0800_0100, true, 0x0300_0A28, 0xC, 0xE),
+            w(0x0800_0100, true, 0x0300_0A2A, 0, 0),
+            w(0x0800_0200, false, 0x0200_0000, 1, 2),
+        ];
+        let r = watch_report(&hits, 3);
+        let lines: Vec<&str> = r.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            lines,
+            [
+                "hit pc=08000100t lr=08001235 addr=03000a28 n=2 old=000c new=000e cycle=7",
+                "hit pc=08000100t lr=08001235 addr=03000a2a n=2 old=0000 new=0000 cycle=7",
+                "hit pc=08000200a lr=08001235 addr=02000000 n=2 old=0001 new=0002 cycle=7",
+                "writer pc=08000100t count=2 lr=08001235",
+                "writer pc=08000200a count=1 lr=08001235",
+                "watch log full, 3 later writes dropped",
+            ]
+        );
+        assert_eq!(watch_report(&[], 0), "");
+    }
 }
