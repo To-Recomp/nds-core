@@ -131,7 +131,8 @@ impl FocusNav {
             }
             (Some(d), Some(h)) if d == h => {
                 self.held_frames += 1;
-                self.held_frames >= REPEAT_DELAY && (self.held_frames - REPEAT_DELAY) % REPEAT_PERIOD == 0
+                self.held_frames >= REPEAT_DELAY
+                    && (self.held_frames - REPEAT_DELAY) % REPEAT_PERIOD == 0
             }
             (Some(_), _) => {
                 self.held_frames = 0;
@@ -152,8 +153,13 @@ impl FocusNav {
         if spots.is_empty() {
             return None;
         }
-        let Some(old) = self.focus else { return default_focus(spots) };
-        if let Some(i) = spots.iter().position(|h| h.x0 == old.x0 && h.y0 == old.y0 && h.x1 == old.x1 && h.y1 == old.y1) {
+        let Some(old) = self.focus else {
+            return default_focus(spots);
+        };
+        if let Some(i) = spots
+            .iter()
+            .position(|h| h.x0 == old.x0 && h.y0 == old.y0 && h.x1 == old.x1 && h.y1 == old.y1)
+        {
             return Some(i);
         }
         // Same screen with a slightly moved/resized button, else a new screen.
@@ -180,7 +186,12 @@ mod tests {
     fn file_select() -> Vec<Hotspot> {
         let mut back = h(0, 162, 29, 191);
         back.back = true;
-        vec![h(17, 42, 241, 94), h(17, 100, 241, 152), h(50, 156, 208, 186), back]
+        vec![
+            h(17, 42, 241, 94),
+            h(17, 100, 241, 152),
+            h(50, 156, 208, 186),
+            back,
+        ]
     }
 
     #[test]

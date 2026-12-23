@@ -13,7 +13,12 @@ pub fn detect(rom: &[u8]) -> SaveType {
     let has = |needle: &[u8]| rom.windows(needle.len()).any(|w| w == needle);
     if has(b"EEPROM_V") {
         SaveType::Eeprom
-    } else if has(b"SRAM_V") || has(b"SRAM_F_V") || has(b"FLASH_V") || has(b"FLASH512_V") || has(b"FLASH1M_V") {
+    } else if has(b"SRAM_V")
+        || has(b"SRAM_F_V")
+        || has(b"FLASH_V")
+        || has(b"FLASH512_V")
+        || has(b"FLASH1M_V")
+    {
         SaveType::Sram
     } else {
         SaveType::None
@@ -56,7 +61,18 @@ impl Eeprom {
             Some(s) if s.len() == 8192 => (s, 14),
             _ => (vec![0xFF; 8192], 0),
         };
-        Eeprom { data, addr_bits: bits, phase: Phase::Request, bits: 0, nbits: 0, write: false, addr: 0, out: 0, out_pos: 0, dirty: false }
+        Eeprom {
+            data,
+            addr_bits: bits,
+            phase: Phase::Request,
+            bits: 0,
+            nbits: 0,
+            write: false,
+            addr: 0,
+            out: 0,
+            out_pos: 0,
+            dirty: false,
+        }
     }
 
     /// DMA3 told us how many halfwords it moves to/from the chip: 9/73 and 3+... request lengths fix the address width.
@@ -75,7 +91,11 @@ impl Eeprom {
 
     /// Size of the save in bytes once known (else the larger default).
     pub fn size(&self) -> usize {
-        if self.addr_bits == 6 { 512 } else { 8192 }
+        if self.addr_bits == 6 {
+            512
+        } else {
+            8192
+        }
     }
 
     pub fn write_bit(&mut self, bit: u32) {
@@ -89,11 +109,16 @@ impl Eeprom {
                     if !self.write && self.bits != 0b11 {
                         self.reset();
                     }
-                } else if self.nbits > 2 && self.addr_bits != 0 && self.nbits == 2 + self.addr_bits {
+                } else if self.nbits > 2 && self.addr_bits != 0 && self.nbits == 2 + self.addr_bits
+                {
                     self.addr = ((self.bits & ((1 << self.addr_bits) - 1)) as usize) * 8;
                     self.bits = 0;
                     self.nbits = 0;
-                    self.phase = if self.write { Phase::WriteData } else { Phase::ReadStop };
+                    self.phase = if self.write {
+                        Phase::WriteData
+                    } else {
+                        Phase::ReadStop
+                    };
                 }
             }
             Phase::WriteData => {
@@ -127,7 +152,11 @@ impl Eeprom {
             Phase::Reading => {
                 let p = self.out_pos;
                 self.out_pos += 1;
-                let b = if p < 4 { 0 } else { ((self.out >> (63 - (p - 4))) & 1) as u32 };
+                let b = if p < 4 {
+                    0
+                } else {
+                    ((self.out >> (63 - (p - 4))) & 1) as u32
+                };
                 if self.out_pos == 68 {
                     self.reset();
                 }
@@ -169,7 +198,10 @@ mod tests {
         w.extend((0..64).map(|i| ((0x0123456789ABCDEFu64 >> (63 - i)) & 1) as u32));
         w.push(0);
         send(&mut e, &w);
-        assert_eq!(&e.data[40..48], &[0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]);
+        assert_eq!(
+            &e.data[40..48],
+            &[0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]
+        );
         assert_eq!(e.read_bit(), 1, "ready after write");
 
         e.dma_hint(17);
@@ -208,7 +240,10 @@ mod tests {
         send(&mut e, &r);
         assert!(!e.dirty);
         let bits: Vec<u32> = (0..68).map(|_| e.read_bit()).collect();
-        assert!(bits[4..].iter().all(|&b| b == 1), "an erased chip reads back all ones");
+        assert!(
+            bits[4..].iter().all(|&b| b == 1),
+            "an erased chip reads back all ones"
+        );
     }
 
     /// The first DMA that carries a request fixes the address width for good (4 Kbit: 9/73, 64 Kbit: 17/81).

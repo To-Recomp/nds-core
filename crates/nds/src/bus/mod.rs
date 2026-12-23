@@ -387,7 +387,16 @@ impl Bus {
         let cycles = self.cycles;
         if let Some(w) = self.rwatch.as_mut() {
             if addr < w.addr.wrapping_add(w.len) && addr >= w.addr && w.log.len() < 50000 {
-                w.log.push(WatchHit { cpu, pc, lr, sp: 0, addr, value: 0, size: 0, cycles });
+                w.log.push(WatchHit {
+                    cpu,
+                    pc,
+                    lr,
+                    sp: 0,
+                    addr,
+                    value: 0,
+                    size: 0,
+                    cycles,
+                });
             }
         }
     }
@@ -396,8 +405,20 @@ impl Bus {
     fn watch_note(&mut self, cpu: CpuId, addr: u32, v: u32, sz: u8) {
         let cycles = self.cycles;
         if let Some(w) = self.watch.as_mut() {
-            if addr < w.addr.wrapping_add(w.len) && addr.wrapping_add(sz as u32) > w.addr && w.log.len() < 20000 {
-                w.log.push(WatchHit { cpu, pc: w.pc[cpu as usize & 1], lr: w.lr[cpu as usize & 1], sp: w.sp[cpu as usize & 1], addr, value: v, size: sz, cycles });
+            if addr < w.addr.wrapping_add(w.len)
+                && addr.wrapping_add(sz as u32) > w.addr
+                && w.log.len() < 20000
+            {
+                w.log.push(WatchHit {
+                    cpu,
+                    pc: w.pc[cpu as usize & 1],
+                    lr: w.lr[cpu as usize & 1],
+                    sp: w.sp[cpu as usize & 1],
+                    addr,
+                    value: v,
+                    size: sz,
+                    cycles,
+                });
             }
         }
     }
@@ -420,7 +441,11 @@ impl Bus {
                 return ld(&self.itcm, (addr & 0x7FFF) as usize, sz);
             }
             if self.dtcm_en && addr.wrapping_sub(self.dtcm_base) < self.dtcm_size {
-                return ld(&self.dtcm, (addr.wrapping_sub(self.dtcm_base) & 0x3FFF) as usize, sz);
+                return ld(
+                    &self.dtcm,
+                    (addr.wrapping_sub(self.dtcm_base) & 0x3FFF) as usize,
+                    sz,
+                );
             }
         }
         match addr >> 24 {
@@ -449,7 +474,12 @@ impl Bus {
                 return;
             }
             if self.dtcm_en && addr.wrapping_sub(self.dtcm_base) < self.dtcm_size {
-                st(&mut self.dtcm, (addr.wrapping_sub(self.dtcm_base) & 0x3FFF) as usize, v, sz);
+                st(
+                    &mut self.dtcm,
+                    (addr.wrapping_sub(self.dtcm_base) & 0x3FFF) as usize,
+                    v,
+                    sz,
+                );
                 return;
             }
         }
@@ -826,7 +856,9 @@ impl Bus {
     }
 
     pub fn debug_peek_bytes(&self, cpu: CpuId, addr: u32, len: usize) -> Vec<u8> {
-        (0..len as u32).map(|i| self.debug_peek8(cpu, addr.wrapping_add(i))).collect()
+        (0..len as u32)
+            .map(|i| self.debug_peek8(cpu, addr.wrapping_add(i)))
+            .collect()
     }
 
     pub fn debug_irq_state(&self, cpu: CpuId) -> (u32, u32, u32) {
@@ -848,7 +880,10 @@ impl Bus {
 
     /// Debug: active SPU channels.
     pub fn debug_spu(&self) -> String {
-        self.spu.as_ref().map(|s| s.debug_dump()).unwrap_or_default()
+        self.spu
+            .as_ref()
+            .map(|s| s.debug_dump())
+            .unwrap_or_default()
     }
 
     /// Debug: decoded texture of polygon `idx` of the last kept 3D frame.
@@ -859,7 +894,10 @@ impl Bus {
     /// Debug: text dump of both engines' registers and OAM plus the last swapped 3D frame's polygon list.
     pub fn debug_dump(&self) -> String {
         let mut o = String::new();
-        for (name, g, oam) in [("A", &self.gpu2d_a, &self.oam[..0x400]), ("B", &self.gpu2d_b, &self.oam[0x400..])] {
+        for (name, g, oam) in [
+            ("A", &self.gpu2d_a, &self.oam[..0x400]),
+            ("B", &self.gpu2d_b, &self.oam[0x400..]),
+        ] {
             let Some(g) = g.as_ref() else { continue };
             let r = g.debug_regs();
             let r16 = |i: usize| r[i] as u32 | (r[i + 1] as u32) << 8;
@@ -869,19 +907,32 @@ impl Bus {
                 dc & 7, dc >> 3 & 1, dc >> 12 & 1, dc >> 4 & 1, dc >> 8 & 31, dc >> 13 & 7, r16(0x50), r16(0x52), r[0x54], r16(0x6C)
             );
             for b in 0..4 {
-                o += &format!("  BG{b}: cnt={:04x} hofs={} vofs={}\n", r16(8 + b * 2), r16(0x10 + b * 4) & 0x1FF, r16(0x12 + b * 4) & 0x1FF);
+                o += &format!(
+                    "  BG{b}: cnt={:04x} hofs={} vofs={}\n",
+                    r16(8 + b * 2),
+                    r16(0x10 + b * 4) & 0x1FF,
+                    r16(0x12 + b * 4) & 0x1FF
+                );
             }
             for i in 0..128 {
                 let a = &oam[i * 8..i * 8 + 6];
-                let (a0, a1, a2) = (a[0] as u32 | (a[1] as u32) << 8, a[2] as u32 | (a[3] as u32) << 8, a[4] as u32 | (a[5] as u32) << 8);
+                let (a0, a1, a2) = (
+                    a[0] as u32 | (a[1] as u32) << 8,
+                    a[2] as u32 | (a[3] as u32) << 8,
+                    a[4] as u32 | (a[5] as u32) << 8,
+                );
                 let affine = a0 & 0x100 != 0;
                 if affine == false && a0 & 0x200 != 0 {
                     continue;
                 }
                 let mut y = (a0 & 0xFF) as i32;
                 let mut x = (a1 & 0x1FF) as i32;
-                if x >= 256 { x -= 512; }
-                if y >= 192 { y -= 256; }
+                if x >= 256 {
+                    x -= 512;
+                }
+                if y >= 192 {
+                    y -= 256;
+                }
                 o += &format!(
                     "  obj{i}: ({x},{y}) a0={a0:04x} a1={a1:04x} a2={a2:04x} shape={} size={} mode={} {}{}pal={} tile={} prio={}\n",
                     a0 >> 14, a1 >> 14, a0 >> 10 & 3, if affine { "affine " } else { "" }, if a0 & 0x2000 != 0 { "8bpp " } else { "" }, a2 >> 12, a2 & 0x3FF, a2 >> 10 & 3
@@ -914,7 +965,18 @@ impl Bus {
 
     /// Hex dump of the 2D register files (A, B).
     pub fn debug_2d_regs(&self) -> String {
-        let h = |g: &Option<Box<Gpu2d>>| g.as_ref().map_or(String::new(), |g| g.debug_regs().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().chunks(16).map(|c| c.concat()).collect::<Vec<_>>().join("\n  "));
+        let h = |g: &Option<Box<Gpu2d>>| {
+            g.as_ref().map_or(String::new(), |g| {
+                g.debug_regs()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .chunks(16)
+                    .map(|c| c.concat())
+                    .collect::<Vec<_>>()
+                    .join("\n  ")
+            })
+        };
         format!("A:\n  {}\nB:\n  {}", h(&self.gpu2d_a), h(&self.gpu2d_b))
     }
 

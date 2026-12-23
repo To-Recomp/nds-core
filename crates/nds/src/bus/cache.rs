@@ -32,8 +32,18 @@ pub struct ArmCache {
 
 impl ArmCache {
     pub fn new() -> Self {
-        let cells = |n: usize| (0..n).map(|_| Cell::new(0u32)).collect::<Vec<_>>().into_boxed_slice();
-        let bytes = |n: usize| (0..n).map(|_| Cell::new(0u8)).collect::<Vec<_>>().into_boxed_slice();
+        let cells = |n: usize| {
+            (0..n)
+                .map(|_| Cell::new(0u32))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        };
+        let bytes = |n: usize| {
+            (0..n)
+                .map(|_| Cell::new(0u8))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        };
         ArmCache {
             i_on: Cell::new(false),
             d_on: Cell::new(false),
@@ -93,7 +103,11 @@ impl ArmCache {
         if !self.i_on.get() || addr >> 24 != 2 || self.page(addr) & CACHE_I == 0 {
             return None;
         }
-        Some(if Self::lookup(&self.itag, &self.inext, 64, addr, true) { HIT } else { LINE_FILL })
+        Some(if Self::lookup(&self.itag, &self.inext, 64, addr, true) {
+            HIT
+        } else {
+            LINE_FILL
+        })
     }
 
     /// True when sequential instruction fetches are tracked by the I-cache (line crossings are charged).
@@ -107,7 +121,11 @@ impl ArmCache {
         if !self.d_on.get() || addr >> 24 != 2 || self.page(addr) & CACHE_D == 0 {
             return None;
         }
-        Some(if Self::lookup(&self.dtag, &self.dnext, 32, addr, true) { HIT } else { LINE_FILL })
+        Some(if Self::lookup(&self.dtag, &self.dnext, 32, addr, true) {
+            HIT
+        } else {
+            LINE_FILL
+        })
     }
 
     #[inline]

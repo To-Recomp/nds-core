@@ -12,7 +12,12 @@ struct Out {
 
 impl Out {
     fn new(base: u32, vram: bool) -> Self {
-        Out { base, pos: 0, vram, half: 0 }
+        Out {
+            base,
+            pos: 0,
+            vram,
+            half: 0,
+        }
     }
     fn put<M: Mem>(&mut self, m: &mut M, id: CpuId, b: u8) {
         if !self.vram {

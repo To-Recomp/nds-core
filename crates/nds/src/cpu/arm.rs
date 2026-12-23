@@ -166,7 +166,11 @@ impl Cpu {
                 }
             }
         }
-        let a = if rn == 15 { self.r[15].wrapping_add(4 + a_pc_extra) } else { self.r[rn] };
+        let a = if rn == 15 {
+            self.r[15].wrapping_add(4 + a_pc_extra)
+        } else {
+            self.r[rn]
+        };
         let (res, c, v, logical): (u32, bool, bool, bool) = match opcode {
             0 | 8 => (a & op2, shc, false, true),
             1 | 9 => (a ^ op2, shc, false, true),
@@ -319,10 +323,18 @@ impl Cpu {
             self.reg_arm((instr & 0xF) as usize)
         };
         let base = self.reg_arm(rn);
-        let moved = if up { base.wrapping_add(off) } else { base.wrapping_sub(off) };
+        let moved = if up {
+            base.wrapping_add(off)
+        } else {
+            base.wrapping_sub(off)
+        };
         let addr = if pre { moved } else { base };
         // Store source values read before writeback.
-        let st_val = if rd == 15 { self.r[15].wrapping_add(8) } else { self.r[rd] };
+        let st_val = if rd == 15 {
+            self.r[15].wrapping_add(8)
+        } else {
+            self.r[rd]
+        };
         let st_val2 = if rd < 15 { self.r[rd + 1] } else { 0 };
         if !pre || wb {
             self.r[rn] = moved;
@@ -385,7 +397,11 @@ impl Cpu {
             0 => {
                 if instr & (1 << 21) == 0 {
                     // MRS
-                    self.r[rd] = if instr & (1 << 22) != 0 { self.spsr() } else { self.cpsr };
+                    self.r[rd] = if instr & (1 << 22) != 0 {
+                        self.spsr()
+                    } else {
+                        self.cpsr
+                    };
                 } else {
                     let v = self.reg_arm(rm);
                     self.msr((instr >> 16) & 0xF, v, instr & (1 << 22) != 0);
@@ -454,7 +470,9 @@ impl Cpu {
                         self.r[rdh] = r as u32;
                     }
                     1 => {
-                        let p = ((vm as i32 as i64) * (if y { (rs >> 16) as i16 } else { rs as i16 }) as i64) >> 16;
+                        let p = ((vm as i32 as i64)
+                            * (if y { (rs >> 16) as i16 } else { rs as i16 }) as i64)
+                            >> 16;
                         if !x {
                             let acc = self.r[rn] as i32 as i64;
                             let r = p + acc;
@@ -505,15 +523,27 @@ impl Cpu {
             }
         };
         let base = self.reg_arm(rn);
-        let moved = if up { base.wrapping_add(off) } else { base.wrapping_sub(off) };
+        let moved = if up {
+            base.wrapping_add(off)
+        } else {
+            base.wrapping_sub(off)
+        };
         let addr = if pre { moved } else { base };
-        let st_val = if rd == 15 { self.r[15].wrapping_add(8) } else { self.r[rd] };
+        let st_val = if rd == 15 {
+            self.r[15].wrapping_add(8)
+        } else {
+            self.r[rd]
+        };
         if !pre || wb {
             self.r[rn] = moved;
         }
         self.tick(m, 1);
         if load {
-            let v = if byte { self.ldr8(m, addr) } else { self.ldr32_rot(m, addr) };
+            let v = if byte {
+                self.ldr8(m, addr)
+            } else {
+                self.ldr32_rot(m, addr)
+            };
             self.tick(m, 1);
             if rd == 15 {
                 if byte {
@@ -564,7 +594,11 @@ impl Cpu {
         addr &= !3;
         let r15_in = list_run & 0x8000 != 0;
         let user_bank = s && !(load && r15_in);
-        let first = if list_run != 0 { list_run.trailing_zeros() as usize } else { 16 };
+        let first = if list_run != 0 {
+            list_run.trailing_zeros() as usize
+        } else {
+            16
+        };
         self.tick(m, 1);
         let mut cnt = 0u32;
         if load {

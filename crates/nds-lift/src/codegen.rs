@@ -33,7 +33,15 @@ struct Em {
 
 impl Em {
     fn new(bias: i32) -> Self {
-        Em { lines: Vec::new(), ticks: bias, bad: false, impure: false, charge: false, end: 0, yields: false }
+        Em {
+            lines: Vec::new(),
+            ticks: bias,
+            bad: false,
+            impure: false,
+            charge: false,
+            end: 0,
+            yields: false,
+        }
     }
     fn t(&mut self, n: u32) {
         self.ticks += n as i32;
@@ -64,7 +72,8 @@ impl Em {
             self.impure = true;
             self.lines.push(format!("let nx = {};", e.into()));
             let end = self.end;
-            self.lines.push(format!("c.branch_fetch(m,nx,{end:#x}u32);"));
+            self.lines
+                .push(format!("c.branch_fetch(m,nx,{end:#x}u32);"));
             self.lines.push("return nx;".into());
         } else {
             self.ret(e);
@@ -116,12 +125,22 @@ pub struct Block<'a> {
 }
 
 /// Emit `pub fn <name><M: Mem>(c: &mut Cpu, m: &mut M) -> u32 { ... }`.
-pub fn emit_block(name: &str, b: &Block, v5: bool, charge_taken: bool, yield_checks: bool) -> String {
+pub fn emit_block(
+    name: &str,
+    b: &Block,
+    v5: bool,
+    charge_taken: bool,
+    yield_checks: bool,
+) -> String {
     let mut em = Em::new(0);
     em.charge = charge_taken;
     em.yields = yield_checks;
     let first = &b.insns[0];
-    em.i(format!("c.fetch_cost(m,{},{});", k(first.addr), if first.thumb { 2 } else { 4 }));
+    em.i(format!(
+        "c.fetch_cost(m,{},{});",
+        k(first.addr),
+        if first.thumb { 2 } else { 4 }
+    ));
     let mut ended = false;
     for (n, ins) in b.insns.iter().enumerate() {
         if ended {
@@ -131,7 +150,10 @@ pub fn emit_block(name: &str, b: &Block, v5: bool, charge_taken: bool, yield_che
             // The interpreter re-checks the slice end and interrupts after every instruction.
             em.flush();
             em.impure = true;
-            em.lines.push(format!("if m.must_yield(c.cpsr) {{ return {}; }}", k(ins.addr | ins.thumb as u32)));
+            em.lines.push(format!(
+                "if m.must_yield(c.cpsr) {{ return {}; }}",
+                k(ins.addr | ins.thumb as u32)
+            ));
         }
         ended = emit_insn(&mut em, ins, v5);
     }
@@ -139,7 +161,9 @@ pub fn emit_block(name: &str, b: &Block, v5: bool, charge_taken: bool, yield_che
         em.ret(k(b.next));
     }
     let mut s = String::with_capacity(64 + em.lines.iter().map(|l| l.len() + 1).sum::<usize>());
-    s.push_str(&format!("pub fn {name}<M: Mem>(c: &mut Cpu, m: &mut M) -> u32 {{\n"));
+    s.push_str(&format!(
+        "pub fn {name}<M: Mem>(c: &mut Cpu, m: &mut M) -> u32 {{\n"
+    ));
     for l in &em.lines {
         s.push_str(l);
         s.push('\n');
@@ -224,7 +248,9 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
             false
         }
         ArmOp::BlxImm => {
-            let Flow::Call(t) = i.flow else { unreachable!() };
+            let Flow::Call(t) = i.flow else {
+                unreachable!()
+            };
             em.p(format!("c.r[14]={};", k(a.wrapping_add(4))));
             em.t(2);
             em.ret_taken(k(t));
@@ -266,7 +292,11 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
                     em.p(format!("c.r[{rd}]=v;"));
                 }
             } else {
-                let v = if rd == 15 { k(a.wrapping_add(8)) } else { format!("c.r[{rd}]") };
+                let v = if rd == 15 {
+                    k(a.wrapping_add(8))
+                } else {
+                    format!("c.r[{rd}]")
+                };
                 em.i(format!("c.cp15_write(m,{op1},{crn},{crm},{op2},{v});"));
             }
             if i.barrier {
@@ -353,19 +383,36 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
         ArmOp::Half => arm_half(em, i),
         ArmOp::MsrImm => {
             let v = (raw & 0xFF).rotate_right(((raw >> 8) & 0xF) * 2);
-            em.i(format!("c.msr({},{},{});", (raw >> 16) & 0xF, k(v), raw & (1 << 22) != 0));
+            em.i(format!(
+                "c.msr({},{},{});",
+                (raw >> 16) & 0xF,
+                k(v),
+                raw & (1 << 22) != 0
+            ));
             em.t(1);
             false
         }
         ArmOp::Mrs => {
             let rd = (raw >> 12) & 0xF;
-            em.p(format!("c.r[{rd}]={};", if raw & (1 << 22) != 0 { "c.spsr()" } else { "c.cpsr" }));
+            em.p(format!(
+                "c.r[{rd}]={};",
+                if raw & (1 << 22) != 0 {
+                    "c.spsr()"
+                } else {
+                    "c.cpsr"
+                }
+            ));
             em.t(1);
             false
         }
         ArmOp::MsrReg => {
             let v = ra(raw & 0xF, a);
-            em.i(format!("c.msr({},{},{});", (raw >> 16) & 0xF, v, raw & (1 << 22) != 0));
+            em.i(format!(
+                "c.msr({},{},{});",
+                (raw >> 16) & 0xF,
+                v,
+                raw & (1 << 22) != 0
+            ));
             em.t(1);
             false
         }
@@ -425,7 +472,10 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
             match (raw >> 21) & 3 {
                 0 => {
                     em.p(format!("let p=Cpu::smul16(vm,{x},rs,{y});"));
-                    em.p(format!("let (r,o)=p.overflowing_add({} as i32);", rraw(rn, a)));
+                    em.p(format!(
+                        "let (r,o)=p.overflowing_add({} as i32);",
+                        rraw(rn, a)
+                    ));
                     em.p("if o { c.set_flag_q(); }");
                     em.p(format!("c.r[{rdh}]=r as u32;"));
                 }
@@ -442,7 +492,11 @@ fn emit_arm_body(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 }
                 2 => {
                     em.p(format!("let p=Cpu::smul16(vm,{x},rs,{y}) as i64;"));
-                    em.p(format!("let acc=((({} as u64)<<32)|{} as u64) as i64;", rraw(rdh, a), rraw(rn, a)));
+                    em.p(format!(
+                        "let acc=((({} as u64)<<32)|{} as u64) as i64;",
+                        rraw(rdh, a),
+                        rraw(rn, a)
+                    ));
                     em.p("let r=acc.wrapping_add(p) as u64;");
                     em.p(format!("c.r[{rn}]=r as u32;"));
                     em.p(format!("c.r[{rdh}]=(r>>32) as u32;"));
@@ -467,15 +521,29 @@ fn arm_op2(em: &mut Em, i: &Insn, need_carry: bool) -> (String, Option<String>, 
     if raw & (1 << 25) != 0 {
         let rot = ((raw >> 8) & 0xF) * 2;
         let v = (raw & 0xFF).rotate_right(rot);
-        let c = if rot == 0 { None } else { Some(if v >> 31 != 0 { "true".to_string() } else { "false".to_string() }) };
+        let c = if rot == 0 {
+            None
+        } else {
+            Some(if v >> 31 != 0 {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            })
+        };
         return (k(v), c, 0, 0);
     }
     let rm = raw & 0xF;
     let ty = (raw >> 5) & 3;
     if raw & 0x10 != 0 {
         let rs = ra((raw >> 8) & 0xF, a);
-        let v = if rm == 15 { k(a.wrapping_add(12)) } else { format!("c.r[{rm}]") };
-        em.p(format!("let (o2,sc)=Cpu::shift({v},{ty},{rs} & 0xFF,c.flag_c());"));
+        let v = if rm == 15 {
+            k(a.wrapping_add(12))
+        } else {
+            format!("c.r[{rm}]")
+        };
+        em.p(format!(
+            "let (o2,sc)=Cpu::shift({v},{ty},{rs} & 0xFF,c.flag_c());"
+        ));
         return ("o2".into(), Some("sc".into()), 1, 4);
     }
     let v = ra(rm, a);
@@ -490,7 +558,9 @@ fn arm_op2(em: &mut Em, i: &Insn, need_carry: bool) -> (String, Option<String>, 
     }
     let amt = if amt == 0 { 32 } else { amt };
     if need_carry {
-        em.p(format!("let (o2,sc)=Cpu::shift({v},{ty},{amt},c.flag_c());"));
+        em.p(format!(
+            "let (o2,sc)=Cpu::shift({v},{ty},{amt},c.flag_c());"
+        ));
         ("o2".into(), Some("sc".into()), 0, 0)
     } else {
         em.p(format!("let o2=Cpu::shift({v},{ty},{amt},c.flag_c()).0;"));
@@ -509,7 +579,11 @@ fn arm_data(em: &mut Em, i: &Insn) -> bool {
     let test = (8..=11).contains(&opc);
     let to_pc = rd == 15 && !test;
     let (o2, shc, extra, pcx) = arm_op2(em, i, s && logical && !to_pc);
-    let an = if rn == 15 { k(a.wrapping_add(8 + pcx)) } else { format!("c.r[{rn}]") };
+    let an = if rn == 15 {
+        k(a.wrapping_add(8 + pcx))
+    } else {
+        format!("c.r[{rn}]")
+    };
     let cflag = "c.flag_c()";
     // plain (non flag-setting) result expression
     let plain = |opc: u32| -> String {
@@ -591,16 +665,38 @@ fn arm_half(em: &mut Em, i: &Insn) -> bool {
     let wb = raw & (1 << 21) != 0;
     let rn = (raw >> 16) & 0xF;
     let rd = (raw >> 12) & 0xF;
-    let off = if raw & (1 << 22) != 0 { k(((raw >> 4) & 0xF0) | (raw & 0xF)) } else { ra(raw & 0xF, a) };
+    let off = if raw & (1 << 22) != 0 {
+        k(((raw >> 4) & 0xF0) | (raw & 0xF))
+    } else {
+        ra(raw & 0xF, a)
+    };
     let base = ra(rn, a);
     let op = if up { "wrapping_add" } else { "wrapping_sub" };
     em.p(format!("let moved={base}.{op}({off});"));
-    let addr = if pre { "moved".to_string() } else { base.clone() };
+    let addr = if pre {
+        "moved".to_string()
+    } else {
+        base.clone()
+    };
     em.p(format!("let ad={addr};"));
     if !load {
-        em.p(format!("let sv={};", if rd == 15 { k(a.wrapping_add(12)) } else { format!("c.r[{rd}]") }));
+        em.p(format!(
+            "let sv={};",
+            if rd == 15 {
+                k(a.wrapping_add(12))
+            } else {
+                format!("c.r[{rd}]")
+            }
+        ));
         if sh == 3 {
-            em.p(format!("let sv2={};", if rd < 15 { format!("c.r[{}]", rd + 1) } else { "0u32".into() }));
+            em.p(format!(
+                "let sv2={};",
+                if rd < 15 {
+                    format!("c.r[{}]", rd + 1)
+                } else {
+                    "0u32".into()
+                }
+            ));
         }
     }
     if !pre || wb {
@@ -681,21 +777,43 @@ fn arm_single(em: &mut Em, i: &Insn, v5: bool) -> bool {
     if pre && !wb && rn == 15 && raw & (1 << 25) == 0 {
         let o = raw & 0xFFF;
         let b = a.wrapping_add(8);
-        let ad = if up { b.wrapping_add(o) } else { b.wrapping_sub(o) };
+        let ad = if up {
+            b.wrapping_add(o)
+        } else {
+            b.wrapping_sub(o)
+        };
         em.p(format!("let ad={};", k(ad)));
     } else {
         em.p(format!("let moved={base}.{op}({off});"));
-        em.p(format!("let ad={};", if pre { "moved".to_string() } else { base.clone() }));
+        em.p(format!(
+            "let ad={};",
+            if pre {
+                "moved".to_string()
+            } else {
+                base.clone()
+            }
+        ));
     }
     if !load {
-        em.p(format!("let sv={};", if rd == 15 { k(a.wrapping_add(12)) } else { format!("c.r[{rd}]") }));
+        em.p(format!(
+            "let sv={};",
+            if rd == 15 {
+                k(a.wrapping_add(12))
+            } else {
+                format!("c.r[{rd}]")
+            }
+        ));
     }
     if !pre || wb {
         em.p(format!("c.r[{rn}]=moved;"));
     }
     em.t(1);
     if load {
-        em.i(if byte { "let v=c.ldr8(m,ad);" } else { "let v=c.ldr32_rot(m,ad);" });
+        em.i(if byte {
+            "let v=c.ldr8(m,ad);"
+        } else {
+            "let v=c.ldr32_rot(m,ad);"
+        });
         em.t(1);
         if rd == 15 {
             em.t(2);
@@ -730,21 +848,44 @@ fn arm_block(em: &mut Em, i: &Insn, v5: bool) -> bool {
     let rn = (raw >> 16) & 0xF;
     let list = raw & 0xFFFF;
     let empty = list == 0;
-    let (nbytes, list_run) = if empty { (0x40u32, if v5 { 0 } else { 0x8000 }) } else { (list.count_ones() * 4, list) };
+    let (nbytes, list_run) = if empty {
+        (0x40u32, if v5 { 0 } else { 0x8000 })
+    } else {
+        (list.count_ones() * 4, list)
+    };
     em.p(format!("let base={};", ra(rn, a)));
     // low = base - nbytes
     let (start, newb): (String, String) = match (up, pre) {
         (true, false) => ("base".into(), format!("base.wrapping_add({nbytes})")),
-        (true, true) => ("base.wrapping_add(4)".into(), format!("base.wrapping_add({nbytes})")),
-        (false, false) => (format!("base.wrapping_sub({}) & !3u32", nbytes - 4), format!("base.wrapping_sub({nbytes})")),
-        (false, true) => (format!("base.wrapping_sub({nbytes})"), format!("base.wrapping_sub({nbytes})")),
+        (true, true) => (
+            "base.wrapping_add(4)".into(),
+            format!("base.wrapping_add({nbytes})"),
+        ),
+        (false, false) => (
+            format!("base.wrapping_sub({}) & !3u32", nbytes - 4),
+            format!("base.wrapping_sub({nbytes})"),
+        ),
+        (false, true) => (
+            format!("base.wrapping_sub({nbytes})"),
+            format!("base.wrapping_sub({nbytes})"),
+        ),
     };
-    let start = if up { format!("({start}) & !3u32") } else if start.contains("& !3u32") { start } else { format!("({start}) & !3u32") };
+    let start = if up {
+        format!("({start}) & !3u32")
+    } else if start.contains("& !3u32") {
+        start
+    } else {
+        format!("({start}) & !3u32")
+    };
     em.p(format!("let ad={start};"));
     em.p(format!("let nb={newb};"));
     let r15_in = list_run & 0x8000 != 0;
     let user_bank = s && !(load && r15_in);
-    let first = if list_run != 0 { list_run.trailing_zeros() } else { 16 };
+    let first = if list_run != 0 {
+        list_run.trailing_zeros()
+    } else {
+        16
+    };
     em.t(1);
     let regs: Vec<u32> = (0..16).filter(|r| list_run & (1 << r) != 0).collect();
     if load {
@@ -753,13 +894,19 @@ fn arm_block(em: &mut Em, i: &Insn, v5: bool) -> bool {
         }
         let mut cnt = 0u32;
         for &r in &regs {
-            let at = if cnt == 0 { "ad".to_string() } else { format!("ad.wrapping_add({})", cnt * 4) };
+            let at = if cnt == 0 {
+                "ad".to_string()
+            } else {
+                format!("ad.wrapping_add({})", cnt * 4)
+            };
             em.i(format!("let v{r}=c.ldr32_rot(m,{at});"));
             cnt += 1;
             if r == 15 {
                 if s {
                     em.i("c.restore_spsr();");
-                    em.p(format!("c.r[15]=v15 & if c.cpsr & 0x20 != 0 {{ !1u32 }} else {{ !3u32 }};"));
+                    em.p(format!(
+                        "c.r[15]=v15 & if c.cpsr & 0x20 != 0 {{ !1u32 }} else {{ !3u32 }};"
+                    ));
                 } else if v5 {
                     em.p("c.set_pc_state(v15);");
                 } else {
@@ -793,7 +940,11 @@ fn arm_block(em: &mut Em, i: &Insn, v5: bool) -> bool {
             } else {
                 format!("c.r[{r}]")
             };
-            let at = if cnt == 0 { "ad".to_string() } else { format!("ad.wrapping_add({})", cnt * 4) };
+            let at = if cnt == 0 {
+                "ad".to_string()
+            } else {
+                format!("ad.wrapping_add({})", cnt * 4)
+            };
             em.i(format!("c.str32(m,{at},{v});"));
             cnt += 1;
             if cnt == 1 && wb {
@@ -855,7 +1006,11 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
         ThumbOp::AddSub => {
             let rd = w & 7;
             let x = tr((w >> 3) & 7);
-            let y = if w & 0x400 != 0 { k((w >> 6) & 7) } else { tr((w >> 6) & 7) };
+            let y = if w & 0x400 != 0 {
+                k((w >> 6) & 7)
+            } else {
+                tr((w >> 6) & 7)
+            };
             let f = if w & 0x200 != 0 { "subs" } else { "adds" };
             em.p(format!("c.r[{rd}]=c.{f}({x},{y});"));
             false
@@ -885,7 +1040,9 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                         4 => 2,
                         _ => 3,
                     };
-                    em.p(format!("let (r,cf)=Cpu::shift({d},{ty},{s} & 0xFF,c.flag_c());"));
+                    em.p(format!(
+                        "let (r,cf)=Cpu::shift({d},{ty},{s} & 0xFF,c.flag_c());"
+                    ));
                     em.p("c.set_flag_c(cf);");
                     em.p("c.set_flags_nz(r);");
                     em.p(format!("c.r[{rd}]=r;"));
@@ -960,7 +1117,11 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
         }
         ThumbOp::LsReg => {
             let rd = w & 7;
-            em.p(format!("let ad={}.wrapping_add({});", tr((w >> 3) & 7), tr((w >> 6) & 7)));
+            em.p(format!(
+                "let ad={}.wrapping_add({});",
+                tr((w >> 3) & 7),
+                tr((w >> 6) & 7)
+            ));
             let sub = (w >> 9) & 7;
             let st = tr(rd);
             match sub {
@@ -1008,7 +1169,11 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
             let rd = w & 7;
             let o = ((w >> 6) & 0x1F) << 1;
             let b = tr((w >> 3) & 7);
-            let ad = if o == 0 { b } else { format!("{b}.wrapping_add({o})") };
+            let ad = if o == 0 {
+                b
+            } else {
+                format!("{b}.wrapping_add({o})")
+            };
             if op == ThumbOp::StrH {
                 em.i(format!("c.str16(m,{ad},{});", tr(rd)));
             } else {
@@ -1020,7 +1185,11 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
         ThumbOp::StrSp | ThumbOp::LdrSp => {
             let rd = (w >> 8) & 7;
             let o = (w & 0xFF) << 2;
-            let ad = if o == 0 { "c.r[13]".to_string() } else { format!("c.r[13].wrapping_add({o})") };
+            let ad = if o == 0 {
+                "c.r[13]".to_string()
+            } else {
+                format!("c.r[13].wrapping_add({o})")
+            };
             if op == ThumbOp::StrSp {
                 em.i(format!("c.str32(m,{ad},{});", tr(rd)));
             } else {
@@ -1031,17 +1200,27 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
         }
         ThumbOp::AddPc => {
             let rd = (w >> 8) & 7;
-            em.p(format!("c.r[{rd}]={};", k((a.wrapping_add(4) & !3).wrapping_add((w & 0xFF) << 2))));
+            em.p(format!(
+                "c.r[{rd}]={};",
+                k((a.wrapping_add(4) & !3).wrapping_add((w & 0xFF) << 2))
+            ));
             false
         }
         ThumbOp::AddSp => {
             let rd = (w >> 8) & 7;
-            em.p(format!("c.r[{rd}]=c.r[13].wrapping_add({});", (w & 0xFF) << 2));
+            em.p(format!(
+                "c.r[{rd}]=c.r[13].wrapping_add({});",
+                (w & 0xFF) << 2
+            ));
             false
         }
         ThumbOp::SpAdj => {
             let off = (w & 0x7F) << 2;
-            let f = if w & 0x80 != 0 { "wrapping_sub" } else { "wrapping_add" };
+            let f = if w & 0x80 != 0 {
+                "wrapping_sub"
+            } else {
+                "wrapping_add"
+            };
             em.p(format!("c.r[13]=c.r[13].{f}({off});"));
             false
         }
@@ -1054,7 +1233,13 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 em.p(format!("let ad=c.r[13].wrapping_sub({});", n * 4));
                 em.p("c.r[13]=ad;");
                 let mut cnt = 0;
-                let at = |cnt: u32| if cnt == 0 { "ad".to_string() } else { format!("ad.wrapping_add({})", cnt * 4) };
+                let at = |cnt: u32| {
+                    if cnt == 0 {
+                        "ad".to_string()
+                    } else {
+                        format!("ad.wrapping_add({})", cnt * 4)
+                    }
+                };
                 for r in regs {
                     em.i(format!("c.str32(m,{},c.r[{r}]);", at(cnt)));
                     cnt += 1;
@@ -1068,7 +1253,13 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
                 em.p("let ad=c.r[13];");
                 em.p(format!("c.r[13]=ad.wrapping_add({});", n * 4));
                 let mut cnt = 0;
-                let at = |cnt: u32| if cnt == 0 { "ad".to_string() } else { format!("ad.wrapping_add({})", cnt * 4) };
+                let at = |cnt: u32| {
+                    if cnt == 0 {
+                        "ad".to_string()
+                    } else {
+                        format!("ad.wrapping_add({})", cnt * 4)
+                    }
+                };
                 for r in regs {
                     em.i(format!("c.r[{r}]=c.ldr32_rot(m,{});", at(cnt)));
                     cnt += 1;
@@ -1087,13 +1278,23 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
             let rb = (w >> 8) & 7;
             let list = w & 0xFF;
             let load = w & 0x0800 != 0;
-            let (run, nbytes) = if list == 0 { (if v5 { 0u32 } else { 0x100 }, 0x40u32) } else { (list, list.count_ones() * 4) };
+            let (run, nbytes) = if list == 0 {
+                (if v5 { 0u32 } else { 0x100 }, 0x40u32)
+            } else {
+                (list, list.count_ones() * 4)
+            };
             let first = if list != 0 { list.trailing_zeros() } else { 16 };
             em.p(format!("let base=c.r[{rb}];"));
             em.p(format!("let nb=base.wrapping_add({nbytes});"));
             em.p("let ad=base & !3u32;");
             let regs: Vec<u32> = (0..9).filter(|r| run & (1 << r) != 0).collect();
-            let at = |cnt: u32| if cnt == 0 { "ad".to_string() } else { format!("ad.wrapping_add({})", cnt * 4) };
+            let at = |cnt: u32| {
+                if cnt == 0 {
+                    "ad".to_string()
+                } else {
+                    format!("ad.wrapping_add({})", cnt * 4)
+                }
+            };
             let mut cnt = 0u32;
             let mut ends = false;
             if load {
@@ -1138,7 +1339,9 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
             false
         }
         ThumbOp::BCond => {
-            let Flow::Jump(t) = i.flow else { unreachable!() };
+            let Flow::Jump(t) = i.flow else {
+                unreachable!()
+            };
             em.flush();
             em.impure = true;
             em.p(format!("if {} {{", cc_expr(i.cond)));
@@ -1155,13 +1358,18 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
             true
         }
         ThumbOp::B => {
-            let Flow::Jump(t) = i.flow else { unreachable!() };
+            let Flow::Jump(t) = i.flow else {
+                unreachable!()
+            };
             em.t(2);
             em.ret_taken(k(t));
             true
         }
         ThumbOp::BlxSuffix => {
-            em.p(format!("let t=c.r[14].wrapping_add({}) & !3u32;", k((w & 0x7FF) << 1)));
+            em.p(format!(
+                "let t=c.r[14].wrapping_add({}) & !3u32;",
+                k((w & 0x7FF) << 1)
+            ));
             em.p(format!("c.r[14]={};", k(a.wrapping_add(2) | 1)));
             em.t(2);
             em.ret_taken("t");
@@ -1169,18 +1377,26 @@ fn emit_thumb(em: &mut Em, i: &Insn, v5: bool) -> bool {
         }
         ThumbOp::BlPrefix => {
             let off = (((w << 21) as i32) >> 9) as u32;
-            em.p(format!("c.r[14]={};", k(a.wrapping_add(4).wrapping_add(off))));
+            em.p(format!(
+                "c.r[14]={};",
+                k(a.wrapping_add(4).wrapping_add(off))
+            ));
             false
         }
         ThumbOp::BlSuffix => {
-            em.p(format!("let t=c.r[14].wrapping_add({});", k((w & 0x7FF) << 1)));
+            em.p(format!(
+                "let t=c.r[14].wrapping_add({});",
+                k((w & 0x7FF) << 1)
+            ));
             em.p(format!("c.r[14]={};", k(a.wrapping_add(2) | 1)));
             em.t(2);
             em.ret_taken("(t & !1u32) | 1");
             true
         }
         ThumbOp::BlFused => {
-            let Flow::Call(t) = i.flow else { unreachable!() };
+            let Flow::Call(t) = i.flow else {
+                unreachable!()
+            };
             if em.yields {
                 // Between the halfwords the interpreter holds the prefix result in lr and sits on the suffix.
                 let off = (((w << 21) as i32) >> 9) as u32;
@@ -1229,11 +1445,21 @@ mod tests {
     #[test]
     fn yield_checks_sit_between_instructions_only_when_asked() {
         // thumb at 0x08000000: movs r0,#1 ; movs r1,#2 ; movs r2,#3
-        let insns: Vec<Insn> = [0x2001u32, 0x2102, 0x2203].iter().enumerate().map(|(i, &raw)| decode_thumb(raw, 0x0800_0000 + 2 * i as u32, false, None)).collect();
-        let b = Block { insns: &insns, next: 0x0800_0007 };
+        let insns: Vec<Insn> = [0x2001u32, 0x2102, 0x2203]
+            .iter()
+            .enumerate()
+            .map(|(i, &raw)| decode_thumb(raw, 0x0800_0000 + 2 * i as u32, false, None))
+            .collect();
+        let b = Block {
+            insns: &insns,
+            next: 0x0800_0007,
+        };
         let with = emit_block("b", &b, false, true, true);
         assert_eq!(with.matches("m.must_yield(c.cpsr)").count(), 2, "{with}");
-        assert!(with.contains("if m.must_yield(c.cpsr) { return 0x8000003u32; }"), "resumes at the second instruction, Thumb bit set");
+        assert!(
+            with.contains("if m.must_yield(c.cpsr) { return 0x8000003u32; }"),
+            "resumes at the second instruction, Thumb bit set"
+        );
         assert!(with.contains("if m.must_yield(c.cpsr) { return 0x8000005u32; }"));
         assert!(!emit_block("b", &b, false, true, false).contains("must_yield"));
     }
@@ -1244,9 +1470,15 @@ mod tests {
         // bl +0x10 at 0x08000100: prefix 0xF000, suffix 0xF808
         let bl = decode_thumb(0xF000, 0x0800_0100, false, Some(0xF808));
         assert_eq!(bl.op, Op::T(ThumbOp::BlFused));
-        let b = Block { insns: &[bl], next: 0x0800_0105 };
+        let b = Block {
+            insns: &[bl],
+            next: 0x0800_0105,
+        };
         let with = emit_block("b", &b, false, true, true);
-        assert!(with.contains("if m.must_yield(c.cpsr) { c.r[14]=0x8000104u32; return 0x8000103u32; }"), "{with}");
+        assert!(
+            with.contains("if m.must_yield(c.cpsr) { c.r[14]=0x8000104u32; return 0x8000103u32; }"),
+            "{with}"
+        );
         assert!(!emit_block("b", &b, false, true, false).contains("must_yield"));
     }
 }

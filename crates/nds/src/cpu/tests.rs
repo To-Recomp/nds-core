@@ -10,7 +10,12 @@ struct Fake {
 
 impl Fake {
     fn new() -> Self {
-        Fake { mem: vec![0; 0x10_0000], cycles: 0, itcm: None, dtcm: None }
+        Fake {
+            mem: vec![0; 0x10_0000],
+            cycles: 0,
+            itcm: None,
+            dtcm: None,
+        }
     }
     fn load32(&mut self, addr: u32, words: &[u32]) {
         for (i, w) in words.iter().enumerate() {
@@ -39,7 +44,12 @@ impl Mem for Fake {
     }
     fn read32(&mut self, _: CpuId, a: u32) -> u32 {
         let a = (a & 0xF_FFFC) as usize;
-        u32::from_le_bytes([self.mem[a], self.mem[a + 1], self.mem[a + 2], self.mem[a + 3]])
+        u32::from_le_bytes([
+            self.mem[a],
+            self.mem[a + 1],
+            self.mem[a + 2],
+            self.mem[a + 3],
+        ])
     }
     fn write8(&mut self, _: CpuId, a: u32, v: u8) {
         self.mem[(a & 0xF_FFFF) as usize] = v;
@@ -84,7 +94,10 @@ fn run(c: &mut Cpu, f: &mut Fake, n: usize) {
 
 #[test]
 fn alu_flags() {
-    let (mut c, mut f) = arm(CpuId::Arm9, &[0xE3A0_0005, 0xE250_1005, 0xE3E0_0102, 0xE290_2001]);
+    let (mut c, mut f) = arm(
+        CpuId::Arm9,
+        &[0xE3A0_0005, 0xE250_1005, 0xE3E0_0102, 0xE290_2001],
+    );
     run(&mut c, &mut f, 2);
     assert_eq!(c.r[1], 0);
     assert!(c.flag_z() && c.flag_c() && !c.flag_n() && !c.flag_v());
@@ -302,7 +315,10 @@ fn intr_wait_blocks_then_completes() {
 #[test]
 fn decompress_lz77_and_rle() {
     let (mut c, mut f) = arm(CpuId::Arm9, &[]);
-    f.bytes(0x2000, &[0x10, 0x04, 0x00, 0x00, 0x20, 0x61, 0x62, 0x00, 0x00]);
+    f.bytes(
+        0x2000,
+        &[0x10, 0x04, 0x00, 0x00, 0x20, 0x61, 0x62, 0x00, 0x00],
+    );
     c.r[0] = 0x2000;
     c.r[1] = 0x2100;
     c.swi(&mut f, 0x11);

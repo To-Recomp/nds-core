@@ -17,11 +17,11 @@
 //! Before any stroke that would start while the pen is down the pen is released for a few frames
 //! (the games see a new stroke, not one continuous drag). [`PadMapper`] is pure (no pad library),
 //! so it is unit-tested; [`Gamepad`] feeds it from `gilrs`.
+use crate::arrows::{pick, Arrow, ArrowDir};
+use crate::focus::{stick_dir, Dir, FocusNav};
+use crate::hotspot::Hotspot;
 use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_LEFT, KEY_RIGHT};
 use crate::input::{KEY_START, KEY_UP};
-use crate::focus::{stick_dir, Dir, FocusNav};
-use crate::arrows::{pick, Arrow, ArrowDir};
-use crate::hotspot::Hotspot;
 
 /// Frames the pen is released before a new stroke / change of pen source (games poll every 2-4 frames).
 const PEN_GAP: u32 = 4;
@@ -87,7 +87,13 @@ pub struct PadProfile {
 
 impl Default for PadProfile {
     fn default() -> Self {
-        PadProfile { menu: (10, 184), walk_keys: false, block_arrows: false, dialogue_keys: false, back_tap: None }
+        PadProfile {
+            menu: (10, 184),
+            walk_keys: false,
+            block_arrows: false,
+            dialogue_keys: false,
+            back_tap: None,
+        }
     }
 }
 
@@ -284,7 +290,10 @@ fn radial(v: (f32, f32), dz: f32) -> Option<((f32, f32), f32)> {
 }
 
 fn px(x: f32, y: f32) -> (u8, u8) {
-    (x.round().clamp(0.0, 255.0) as u8, y.round().clamp(0.0, 191.0) as u8)
+    (
+        x.round().clamp(0.0, 255.0) as u8,
+        y.round().clamp(0.0, 191.0) as u8,
+    )
 }
 
 fn len2(v: (f32, f32)) -> f32 {
@@ -339,14 +348,20 @@ impl PadMapper {
             }
             self.lever_held[n] += 1;
             let h = self.lever_held[n];
-            h == 1 || (h > LEVER_REPEAT_DELAY && (h - LEVER_REPEAT_DELAY - 1) % LEVER_REPEAT_EVERY == 0)
+            h == 1
+                || (h > LEVER_REPEAT_DELAY
+                    && (h - LEVER_REPEAT_DELAY - 1) % LEVER_REPEAT_EVERY == 0)
         };
         let up = notch(0, i.lever_up);
         let down = notch(1, i.lever_down);
         let lever = up as i8 - down as i8;
         let whistle = i.whistle;
         let dir = if i.walk.0.abs() >= ARROW_TILT && i.walk.0.abs() >= i.walk.1.abs() {
-            Some(if i.walk.0 < 0.0 { TrainDir::Left } else { TrainDir::Right })
+            Some(if i.walk.0 < 0.0 {
+                TrainDir::Left
+            } else {
+                TrainDir::Right
+            })
         } else {
             match dpad_dir(i.keys) {
                 Some(Dir::Left) => Some(TrainDir::Left),
@@ -356,10 +371,17 @@ impl PadMapper {
         };
         let switch = if dir != self.switch_prev { dir } else { None };
         self.switch_prev = dir;
-        let camera = radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m));
+        let camera =
+            radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m));
         let steer = radial(i.walk, WALK_DEADZONE).map_or((0.0, 0.0), |(d, m)| (d.0 * m, d.1 * m));
         // `steer` is reset by `frame` while a menu or a message box owns the stick; the command is kept only if something is left.
-        Some(TrainCmd { lever, whistle, switch, camera, steer })
+        Some(TrainCmd {
+            lever,
+            whistle,
+            switch,
+            camera,
+            steer,
+        })
     }
 
     /// Where a stroke is centred. The spin circles Link himself (the game only recognises a circle that
@@ -369,7 +391,10 @@ impl PadMapper {
         match g {
             Gesture::Spin => {
                 let l = self.link.unwrap_or(CENTER);
-                (l.0.clamp(SPIN_EDGE, 255.0 - SPIN_EDGE), l.1.clamp(SPIN_EDGE, 191.0 - SPIN_EDGE))
+                (
+                    l.0.clamp(SPIN_EDGE, 255.0 - SPIN_EDGE),
+                    l.1.clamp(SPIN_EDGE, 191.0 - SPIN_EDGE),
+                )
             }
             _ if self.visible > 0 => self.cursor,
             _ => CENTER,
@@ -399,13 +424,15 @@ impl PadMapper {
     fn menu_hotspot(&self) -> Option<Hotspot> {
         // The HUD Menu button, or (menu bar open) the corner toggle flagged as back.
         let spot = |f: fn(&Hotspot) -> bool| self.hotspots.iter().find(|h| f(h)).copied();
-        spot(crate::hotspot::is_menu_button).or_else(|| spot(|h| h.back && crate::hotspot::is_menu_corner_button(h)))
+        spot(crate::hotspot::is_menu_button)
+            .or_else(|| spot(|h| h.back && crate::hotspot::is_menu_corner_button(h)))
     }
 
     pub fn frame(&mut self, i: &PadInput) -> PadOutput {
         let now = [i.spin, i.menu, i.toggle, i.confirm, i.back];
         let pressed = |n: usize| now[n] && !self.prev[n];
-        let (p_spin, p_menu, p_toggle, p_confirm, p_back) = (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4));
+        let (p_spin, p_menu, p_toggle, p_confirm, p_back) =
+            (pressed(0), pressed(1), pressed(2), pressed(3), pressed(4));
         self.prev = now;
         let train = self.train_cmd(i);
         // In the train context LT is the lever, not the pen.
@@ -413,7 +440,10 @@ impl PadMapper {
 
         // The in-game HUD keeps its Menu button alive over a dialogue box, so a screen whose only
         // hotspot is that button is a dialogue (or the plain 3D HUD), not a menu to navigate.
-        let hud_only = self.hotspots.iter().all(|h| h.hud || crate::hotspot::is_menu_button(h));
+        let hud_only = self
+            .hotspots
+            .iter()
+            .all(|h| h.hud || crate::hotspot::is_menu_button(h));
         // A room-name banner is a big sprite overlay on the live world: no widget but (maybe) the HUD Menu button and no
         // message box is up, so Link keeps walking (a dialogue box is far bigger, a menu has buttons). The Menu button is
         // not required: the game hides it while Link walks under it, which must not drop the walk keys for a second.
@@ -423,12 +453,17 @@ impl PadMapper {
         // In a game's driving context (the train, the ship) a touch screen that no widget but the HUD button claims is still the cockpit: a
         // notification box or an effect over the 3D view does not turn the stick into a menu cursor.
         let cockpit = i.train && hud_only;
-        let menu_screen = (i.menu_screen && !banner && !cockpit) || (!hud_only && self.hotspots.iter().any(|h| h.modal));
+        let menu_screen = (i.menu_screen && !banner && !cockpit)
+            || (!hud_only && self.hotspots.iter().any(|h| h.modal));
         // Menu context: the touch screen has stopped showing the 3D world (debounced).
         if menu_screen != self.menu_ctx {
             self.ctx_frames += 1;
             // Back into the world is quick (the stick must walk, not move a stylus), into a menu is debounced.
-            let need = if menu_screen { CONTEXT_DEBOUNCE_FRAMES } else { CONTEXT_EXIT_FRAMES };
+            let need = if menu_screen {
+                CONTEXT_DEBOUNCE_FRAMES
+            } else {
+                CONTEXT_EXIT_FRAMES
+            };
             if self.ctx_frames >= need {
                 self.menu_ctx = menu_screen;
                 self.moved = false;
@@ -455,7 +490,8 @@ impl PadMapper {
                 walk_keys = dir_keys(quantise8((d.0, -d.1)));
             }
         }
-        let nav_active = self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only && !i.message;
+        let nav_active =
+            self.menu_ctx && !self.forced && !self.hotspots.is_empty() && !hud_only && !i.message;
         if std::env::var_os("NDS_PAD_DEBUG").is_some() {
             eprintln!("pad-debug: menu_screen {menu_screen} ctx {} nav {nav_active} hud_only {hud_only} spots {} forced {} message {}", self.menu_ctx, self.hotspots.len(), self.forced, i.message);
         }
@@ -466,7 +502,10 @@ impl PadMapper {
             (t != TrainCmd::default()).then_some(t)
         });
         if nav_active {
-            self.nav.update(&self.hotspots, dpad_dir(i.keys).or_else(|| stick_dir(i.walk)));
+            self.nav.update(
+                &self.hotspots,
+                dpad_dir(i.keys).or_else(|| stick_dir(i.walk)),
+            );
         } else {
             self.nav.reset();
         }
@@ -510,7 +549,11 @@ impl PadMapper {
         let want = self.arrow_stick_dir(i);
         self.arrow_cool = self.arrow_cool.saturating_sub(1);
         let mut arrow_tap = None;
-        if !cursor_mode && !self.arrows.is_empty() && self.gesture.is_none() && self.pending.is_none() {
+        if !cursor_mode
+            && !self.arrows.is_empty()
+            && self.gesture.is_none()
+            && self.pending.is_none()
+        {
             if let Some(d) = want {
                 if self.arrow_dir != Some(d) || self.arrow_cool == 0 {
                     let from = self.link.map_or((128, 96), |l| (l.0 as u8, l.1 as u8));
@@ -534,7 +577,12 @@ impl PadMapper {
             self.quiet = self.quiet.saturating_add(1);
         }
         let just_left_dialogue = self.menu_ctx && !self.moved && self.quiet <= QUIET_FRAMES;
-        let dialogue_keys = (i.message || ((self.profile.dialogue_keys || just_left_dialogue) && self.menu_ctx && !self.moved)) && !self.forced && !nav_active;
+        let dialogue_keys = (i.message
+            || ((self.profile.dialogue_keys || just_left_dialogue)
+                && self.menu_ctx
+                && !self.moved))
+            && !self.forced
+            && !nav_active;
         let started = if p_menu {
             match self.menu_hotspot().filter(|h| h.id != 0) {
                 Some(h) => {
@@ -566,7 +614,12 @@ impl PadMapper {
                     click_at.map(|_| Gesture::Click)
                 }
             }
-        } else if self.menu_ctx && p_back && !i.message && self.profile.back_tap.is_some() && !self.hotspots.iter().any(|h| h.back) {
+        } else if self.menu_ctx
+            && p_back
+            && !i.message
+            && self.profile.back_tap.is_some()
+            && !self.hotspots.iter().any(|h| h.back)
+        {
             click_at = self.profile.back_tap.map(|(x, y)| (x as f32, y as f32));
             Some(Gesture::Click)
         } else if self.menu_ctx {
@@ -610,7 +663,11 @@ impl PadMapper {
                 self.gesture = Some((g, 0, c));
             }
         }
-        let gesture_pt = if up { None } else { self.gesture.map(|(g, k, c)| self.gesture_point(g, k, c)) };
+        let gesture_pt = if up {
+            None
+        } else {
+            self.gesture.map(|(g, k, c)| self.gesture_point(g, k, c))
+        };
         if let (false, Some((g, k, c))) = (up, self.gesture) {
             self.gesture = (k + 1 < g.frames()).then_some((g, k + 1, c));
         }
@@ -624,7 +681,10 @@ impl PadMapper {
                 x ^= x << 5;
                 self.shake_rng = x;
                 let wobble = ((x >> 8) % 2001) as f32 / 1000.0 - 1.0;
-                px(SHAKE_CENTER.0 + d.0 * m.min(1.0) * SHAKE_HALF_WIDTH, SHAKE_CENTER.1 + wobble * SHAKE_WOBBLE)
+                px(
+                    SHAKE_CENTER.0 + d.0 * m.min(1.0) * SHAKE_HALF_WIDTH,
+                    SHAKE_CENTER.1 + wobble * SHAKE_WOBBLE,
+                )
             })
         } else {
             None
@@ -672,10 +732,19 @@ impl PadMapper {
         self.out_down = touch.is_some();
         // Item buttons: RT uses the equipped item, RB / Select + RB cycles it; only on foot in the world (the train's RT / RB are its own).
         let (rt, rb) = (i.lever_up && !i.train, i.whistle && !i.train);
-        let in_world = !i.train && !self.menu_ctx && !self.forced && !menu_screen && !i.message && !pen_in;
+        let in_world =
+            !i.train && !self.menu_ctx && !self.forced && !menu_screen && !i.message && !pen_in;
         let item = ItemCmd {
             use_item: in_world && rt && !self.item_prev[0],
-            swap: if in_world && rb && !self.item_prev[1] { if i.alt { -1 } else { 1 } } else { 0 },
+            swap: if in_world && rb && !self.item_prev[1] {
+                if i.alt {
+                    -1
+                } else {
+                    1
+                }
+            } else {
+                0
+            },
             held: rt,
             delta: radial(i.cursor, CURSOR_DEADZONE).map_or((0.0, 0.0), |(d, m)| {
                 let s = ITEM_PEN_SPEED * m.powf(CURSOR_EXPONENT);
@@ -731,10 +800,15 @@ fn dir_keys(d: (f32, f32)) -> u16 {
 }
 
 fn dpad_dir(keys: u16) -> Option<Dir> {
-    [(KEY_UP, Dir::Up), (KEY_DOWN, Dir::Down), (KEY_LEFT, Dir::Left), (KEY_RIGHT, Dir::Right)]
-        .into_iter()
-        .find(|&(k, _)| keys & k != 0)
-        .map(|(_, d)| d)
+    [
+        (KEY_UP, Dir::Up),
+        (KEY_DOWN, Dir::Down),
+        (KEY_LEFT, Dir::Left),
+        (KEY_RIGHT, Dir::Right),
+    ]
+    .into_iter()
+    .find(|&(k, _)| keys & k != 0)
+    .map(|(_, d)| d)
 }
 
 impl PadMapper {
@@ -845,13 +919,20 @@ impl Gamepad {
                 None
             }
         };
-        Gamepad { gilrs, mapper: PadMapper::new(profile), message: false, shake: false }
+        Gamepad {
+            gilrs,
+            mapper: PadMapper::new(profile),
+            message: false,
+            shake: false,
+        }
     }
 
     /// Drain pad events and compute this frame's output (all connected pads are merged).
     pub fn poll(&mut self, menu_screen: bool, banner: bool, train: bool) -> PadOutput {
         use gilrs::{Axis, Button, EventType};
-        let Some(g) = self.gilrs.as_mut() else { return PadOutput::default() };
+        let Some(g) = self.gilrs.as_mut() else {
+            return PadOutput::default();
+        };
         while let Some(ev) = g.next_event() {
             match ev.event {
                 EventType::Connected => {
@@ -947,7 +1028,11 @@ mod tests {
 
     #[test]
     fn buttons_and_blow_pass_through() {
-        let i = PadInput { keys: KEY_A | KEY_START, blow: true, ..Default::default() };
+        let i = PadInput {
+            keys: KEY_A | KEY_START,
+            blow: true,
+            ..Default::default()
+        };
         let o = PadMapper::default().frame(&i);
         assert_eq!((o.keys, o.blow, o.touch), (KEY_A | KEY_START, true, None));
     }
@@ -955,25 +1040,53 @@ mod tests {
     #[test]
     fn blow_survives_every_context_and_the_walking_stick() {
         // X is only the microphone: walking (to face a candle), menus, messages and the train never swallow or move it.
-        let base = PadInput { blow: true, walk: (-1.0, 0.2), ..Default::default() };
+        let base = PadInput {
+            blow: true,
+            walk: (-1.0, 0.2),
+            ..Default::default()
+        };
         for i in [
             base.clone(),
-            PadInput { menu_screen: true, ..base.clone() },
-            PadInput { message: true, ..base.clone() },
-            PadInput { banner: true, ..base.clone() },
-            PadInput { train: true, ..base.clone() },
+            PadInput {
+                menu_screen: true,
+                ..base.clone()
+            },
+            PadInput {
+                message: true,
+                ..base.clone()
+            },
+            PadInput {
+                banner: true,
+                ..base.clone()
+            },
+            PadInput {
+                train: true,
+                ..base.clone()
+            },
         ] {
-            let mut m = PadMapper::new(PadProfile { walk_keys: true, ..PadProfile::default() });
+            let mut m = PadMapper::new(PadProfile {
+                walk_keys: true,
+                ..PadProfile::default()
+            });
             assert!(m.frame(&i).blow, "{i:?}");
         }
         // Releasing X releases the blow on the very next frame.
         let mut m = PadMapper::default();
-        assert!(m.frame(&PadInput { blow: true, ..Default::default() }).blow);
+        assert!(
+            m.frame(&PadInput {
+                blow: true,
+                ..Default::default()
+            })
+            .blow
+        );
         assert!(!m.frame(&PadInput::default()).blow);
     }
 
     fn walker() -> PadMapper {
-        PadMapper::new(PadProfile { walk_keys: true, ..PadProfile::default() })
+        PadMapper::new(PadProfile {
+            walk_keys: true,
+            ..PadProfile::default()
+        })
     }
 
     const DPAD: u16 = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
@@ -993,37 +1106,82 @@ mod tests {
             // 20 degrees off an axis still counts as that axis.
             ((1.0, 0.36), KEY_RIGHT),
         ] {
-            let o = run(&mut m, PadInput { walk: stick, ..Default::default() }, 3);
+            let o = run(
+                &mut m,
+                PadInput {
+                    walk: stick,
+                    ..Default::default()
+                },
+                3,
+            );
             assert_eq!((o.keys, o.touch), (keys, None), "stick {stick:?}");
         }
         // A barely tilted stick is inside the dead zone; so is a released one.
-        let o = run(&mut m, PadInput { walk: (0.2, 0.1), ..Default::default() }, 10);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (0.2, 0.1),
+                ..Default::default()
+            },
+            10,
+        );
         assert_eq!((o.keys, o.touch), (0, None));
     }
 
     #[test]
     fn walk_keys_add_to_the_real_buttons_and_only_when_the_game_walks_by_keys() {
         let mut m = walker();
-        let o = m.frame(&PadInput { walk: (1.0, 0.0), keys: KEY_START | KEY_A, ..Default::default() });
+        let o = m.frame(&PadInput {
+            walk: (1.0, 0.0),
+            keys: KEY_START | KEY_A,
+            ..Default::default()
+        });
         assert_eq!(o.keys, KEY_START | KEY_A | KEY_RIGHT);
         // The retail games walk by pen only: the stick does nothing there (and no pen either).
-        let o = PadMapper::default().frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
+        let o = PadMapper::default().frame(&PadInput {
+            walk: (1.0, 0.0),
+            ..Default::default()
+        });
         assert_eq!((o.keys, o.touch), (0, None));
     }
 
     #[test]
     fn the_left_stick_is_not_a_walk_key_while_it_drives_a_cursor() {
         let mut m = walker();
-        m.frame(&PadInput { toggle: true, ..Default::default() });
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 3);
+        m.frame(&PadInput {
+            toggle: true,
+            ..Default::default()
+        });
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            3,
+        );
         assert_eq!(o.keys & DPAD, 0);
     }
 
     #[test]
     fn full_tilt_crosses_the_screen_quickly() {
         let mut m = PadMapper::default();
-        run(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 15);
-        let o = run(&mut m, PadInput { pen: true, ..Default::default() }, 1);
+        run(
+            &mut m,
+            PadInput {
+                cursor: (1.0, 0.0),
+                ..Default::default()
+            },
+            15,
+        );
+        let o = run(
+            &mut m,
+            PadInput {
+                pen: true,
+                ..Default::default()
+            },
+            1,
+        );
         assert_eq!(o.touch.map(|t| t.0), Some(255));
     }
 
@@ -1031,8 +1189,22 @@ mod tests {
     fn cursor_moves_clamps_and_pen_uses_it() {
         let mut m = PadMapper::default();
         // Push the cursor far right and down: it clamps at the screen corner.
-        run(&mut m, PadInput { cursor: (1.0, -1.0), ..Default::default() }, 200);
-        let o = run(&mut m, PadInput { pen: true, ..Default::default() }, 1);
+        run(
+            &mut m,
+            PadInput {
+                cursor: (1.0, -1.0),
+                ..Default::default()
+            },
+            200,
+        );
+        let o = run(
+            &mut m,
+            PadInput {
+                pen: true,
+                ..Default::default()
+            },
+            1,
+        );
         assert_eq!(o.touch, Some((255, 191)));
         assert_eq!(o.cursor, Some((255, 191)));
     }
@@ -1040,7 +1212,10 @@ mod tests {
     #[test]
     fn pen_press_lasts_at_least_the_minimum_tap() {
         let mut m = PadMapper::default();
-        let down = m.frame(&PadInput { pen: true, ..Default::default() });
+        let down = m.frame(&PadInput {
+            pen: true,
+            ..Default::default()
+        });
         assert!(down.touch.is_some());
         let mut frames = 1;
         while m.frame(&PadInput::default()).touch.is_some() {
@@ -1049,15 +1224,35 @@ mod tests {
         }
         assert_eq!(frames, PEN_MIN_FRAMES as usize);
         // A long press is not extended past its release.
-        run(&mut m, PadInput { pen: true, ..Default::default() }, 20);
+        run(
+            &mut m,
+            PadInput {
+                pen: true,
+                ..Default::default()
+            },
+            20,
+        );
         assert_eq!(m.frame(&PadInput::default()).touch, None);
     }
 
     #[test]
     fn cursor_overlay_hides_after_a_while() {
         let mut m = PadMapper::default();
-        assert!(run(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 1).cursor.is_some());
-        let o = run(&mut m, PadInput::default(), CURSOR_VISIBLE_FRAMES as usize + 1);
+        assert!(run(
+            &mut m,
+            PadInput {
+                cursor: (1.0, 0.0),
+                ..Default::default()
+            },
+            1
+        )
+        .cursor
+        .is_some());
+        let o = run(
+            &mut m,
+            PadInput::default(),
+            CURSOR_VISIBLE_FRAMES as usize + 1,
+        );
         assert_eq!(o.cursor, None);
     }
 
@@ -1065,32 +1260,77 @@ mod tests {
     /// a pen-up state, and the walk keys stay held throughout (the pen is never used for walking).
     fn stroke_while_walking(press: PadInput, frames: usize) {
         let mut m = walker();
-        let walk = PadInput { walk: (1.0, 0.0), ..Default::default() };
+        let walk = PadInput {
+            walk: (1.0, 0.0),
+            ..Default::default()
+        };
         let o = run(&mut m, walk, 10);
-        assert_eq!((o.keys, o.touch), (KEY_RIGHT, None), "walking = key down, pen up");
-        let mut seq = vec![m.frame(&PadInput { walk: walk.walk, ..press })];
+        assert_eq!(
+            (o.keys, o.touch),
+            (KEY_RIGHT, None),
+            "walking = key down, pen up"
+        );
+        let mut seq = vec![m.frame(&PadInput {
+            walk: walk.walk,
+            ..press
+        })];
         for _ in 0..40 {
             seq.push(m.frame(&walk));
         }
-        assert!(seq.iter().all(|o| o.keys == KEY_RIGHT), "walk key held during the gesture");
+        assert!(
+            seq.iter().all(|o| o.keys == KEY_RIGHT),
+            "walk key held during the gesture"
+        );
         let pen: Vec<_> = seq.iter().map(|o| o.touch).collect();
-        assert!(pen[0].is_some(), "stroke starts at once: nothing to release first");
+        assert!(
+            pen[0].is_some(),
+            "stroke starts at once: nothing to release first"
+        );
         let run_len = pen.iter().take_while(|t| t.is_some()).count();
         assert_eq!(run_len, frames, "{pen:?}");
-        assert!(pen[run_len..].iter().all(|t| t.is_none()), "walking does not bring the pen back");
+        assert!(
+            pen[run_len..].iter().all(|t| t.is_none()),
+            "walking does not bring the pen back"
+        );
     }
 
     #[test]
     fn gestures_while_walking_are_complete_strokes_from_pen_up() {
-        stroke_while_walking(PadInput { spin: true, ..Default::default() }, SPIN_FRAMES as usize);
-        stroke_while_walking(PadInput { menu: true, ..Default::default() }, TAP_FRAMES as usize);
+        stroke_while_walking(
+            PadInput {
+                spin: true,
+                ..Default::default()
+            },
+            SPIN_FRAMES as usize,
+        );
+        stroke_while_walking(
+            PadInput {
+                menu: true,
+                ..Default::default()
+            },
+            TAP_FRAMES as usize,
+        );
     }
 
     #[test]
     fn a_new_stroke_after_the_pen_was_used_gets_a_pen_up_gap() {
         let mut m = walker();
-        run(&mut m, PadInput { pen: true, ..Default::default() }, 10);
-        let mut seq = vec![m.frame(&PadInput { spin: true, pen: true, ..Default::default() }).touch];
+        run(
+            &mut m,
+            PadInput {
+                pen: true,
+                ..Default::default()
+            },
+            10,
+        );
+        let mut seq = vec![
+            m.frame(&PadInput {
+                spin: true,
+                pen: true,
+                ..Default::default()
+            })
+            .touch,
+        ];
         for _ in 0..40 {
             seq.push(m.frame(&PadInput::default()).touch);
         }
@@ -1102,26 +1342,47 @@ mod tests {
     #[test]
     fn a_stroke_from_rest_starts_without_delay() {
         let mut m = PadMapper::default();
-        assert!(m.frame(&PadInput { spin: true, ..Default::default() }).touch.is_some());
+        assert!(m
+            .frame(&PadInput {
+                spin: true,
+                ..Default::default()
+            })
+            .touch
+            .is_some());
     }
 
     #[test]
     fn focus_mode_shows_no_crosshair_until_the_free_cursor_is_used() {
         let mut m = nav_mapper();
         // Y taps the Menu button; the crosshair must stay hidden while the outline is shown.
-        let o = nav(&mut m, PadInput { menu: true, ..Default::default() });
+        let o = nav(
+            &mut m,
+            PadInput {
+                menu: true,
+                ..Default::default()
+            },
+        );
         assert!(o.focus.is_some() && o.cursor.is_none());
         let o = nav(&mut m, PadInput::default());
         assert!(o.focus.is_some() && o.cursor.is_none());
         // Moving the free cursor with the right stick shows it again.
-        let o = nav(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() });
+        let o = nav(
+            &mut m,
+            PadInput {
+                cursor: (1.0, 0.0),
+                ..Default::default()
+            },
+        );
         assert!(o.cursor.is_some());
     }
 
     #[test]
     fn a_held_gesture_button_draws_only_one_gesture() {
         let mut m = PadMapper::default();
-        let held = PadInput { spin: true, ..Default::default() };
+        let held = PadInput {
+            spin: true,
+            ..Default::default()
+        };
         let n = (0..60).filter(|_| m.frame(&held).touch.is_some()).count();
         assert_eq!(n, SPIN_FRAMES as usize);
     }
@@ -1131,10 +1392,20 @@ mod tests {
         let mut m = PadMapper::default();
         m.set_link(Some((90, 120)));
         let c = (90.0, 120.0);
-        let pts = draw(&mut m, PadInput { spin: true, ..Default::default() });
+        let pts = draw(
+            &mut m,
+            PadInput {
+                spin: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(pts.len(), SPIN_FRAMES as usize);
         for &p in &pts {
-            assert!((dist(p, c) - SPIN_RADIUS).abs() < 1.5, "{p:?} is {} from the centre", dist(p, c));
+            assert!(
+                (dist(p, c) - SPIN_RADIUS).abs() < 1.5,
+                "{p:?} is {} from the centre",
+                dist(p, c)
+            );
         }
         // It covers all four sides and comes back past its start point.
         assert!(pts.iter().any(|p| p.0 as f32 > c.0 + 30.0));
@@ -1142,14 +1413,27 @@ mod tests {
         assert!(pts.iter().any(|p| p.1 as f32 > c.1 + 30.0));
         assert!(pts.iter().any(|p| (p.1 as f32) < c.1 - 30.0));
         let (first, last) = (pts[0], *pts.last().unwrap());
-        assert!(dist(first, (last.0 as f32, last.1 as f32)) < 25.0, "loop not closed");
+        assert!(
+            dist(first, (last.0 as f32, last.1 as f32)) < 25.0,
+            "loop not closed"
+        );
     }
 
     #[test]
     fn spin_ignores_the_free_cursor_and_defaults_to_the_screen_centre() {
         let mut m = PadMapper::default();
-        run(&mut m, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 5);
-        let o = m.frame(&PadInput { spin: true, ..Default::default() });
+        run(
+            &mut m,
+            PadInput {
+                cursor: (1.0, 0.0),
+                ..Default::default()
+            },
+            5,
+        );
+        let o = m.frame(&PadInput {
+            spin: true,
+            ..Default::default()
+        });
         // Link unknown: first point is straight above the screen centre, wherever the cursor is.
         assert_eq!(o.touch, Some((128, (96.0 - SPIN_RADIUS) as u8)));
     }
@@ -1158,53 +1442,122 @@ mod tests {
     fn the_spin_circle_still_encloses_link_at_the_screen_edge() {
         let mut m = PadMapper::default();
         m.set_link(Some((4, 188)));
-        let pts = draw(&mut m, PadInput { spin: true, ..Default::default() });
+        let pts = draw(
+            &mut m,
+            PadInput {
+                spin: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(pts.len(), SPIN_FRAMES as usize);
         // The circle centre moved inwards (off-screen points would be clamped), but Link is well inside.
         let c = (SPIN_EDGE, 191.0 - SPIN_EDGE);
-        assert!(dist((4, 188), c) < SPIN_RADIUS - 4.0, "{}", dist((4, 188), c));
-        assert!(pts.iter().any(|p| p.0 as f32 > c.0 + 30.0) && pts.iter().any(|p| (p.1 as f32) < c.1 - 30.0));
+        assert!(
+            dist((4, 188), c) < SPIN_RADIUS - 4.0,
+            "{}",
+            dist((4, 188), c)
+        );
+        assert!(
+            pts.iter().any(|p| p.0 as f32 > c.0 + 30.0)
+                && pts.iter().any(|p| (p.1 as f32) < c.1 - 30.0)
+        );
     }
 
     #[test]
     fn menu_button_taps_the_menu_and_parks_the_cursor_on_it() {
-        let mut m = PadMapper::new(PadProfile { menu: (225, 182), walk_keys: true, ..PadProfile::default() });
-        let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
-        assert!(pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)), "{pts:?}");
+        let mut m = PadMapper::new(PadProfile {
+            menu: (225, 182),
+            walk_keys: true,
+            ..PadProfile::default()
+        });
+        let pts = draw(
+            &mut m,
+            PadInput {
+                menu: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == (225, 182)),
+            "{pts:?}"
+        );
         let o = run(&mut m, PadInput::default(), 1);
         assert_eq!(o.cursor, Some((225, 182)));
     }
 
     #[test]
     fn menu_button_follows_the_listed_hud_hotspot_on_either_side() {
-        for spot in [Hotspot::new(0, 168, 56, 191), Hotspot::new(199, 168, 255, 191)] {
-            let mut m = PadMapper::new(PadProfile { menu: (225, 182), ..PadProfile::default() });
+        for spot in [
+            Hotspot::new(0, 168, 56, 191),
+            Hotspot::new(199, 168, 255, 191),
+        ] {
+            let mut m = PadMapper::new(PadProfile {
+                menu: (225, 182),
+                ..PadProfile::default()
+            });
             m.set_hotspots(&[spot]);
             let want = spot.center();
-            let pts = draw(&mut m, PadInput { menu: true, ..Default::default() });
-            assert!(pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == want), "{pts:?} vs {want:?}");
-            assert_eq!(run(&mut m, PadInput::default(), 1).cursor, Some((want.0, want.1)));
+            let pts = draw(
+                &mut m,
+                PadInput {
+                    menu: true,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                pts.len() >= TAP_FRAMES as usize && pts.iter().all(|&p| p == want),
+                "{pts:?} vs {want:?}"
+            );
+            assert_eq!(
+                run(&mut m, PadInput::default(), 1).cursor,
+                Some((want.0, want.1))
+            );
         }
     }
 
     #[test]
     fn a_advances_a_dialogue_when_the_menu_button_is_on_the_right() {
-        let mut m = PadMapper::new(PadProfile { menu: (10, 184), ..PadProfile::default() });
+        let mut m = PadMapper::new(PadProfile {
+            menu: (10, 184),
+            ..PadProfile::default()
+        });
         m.set_hotspots(&[Hotspot::new(199, 168, 255, 191)]);
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         assert_eq!(nav(&mut m, PadInput::default()).focus, None);
-        let mut pts: Vec<_> = nav(&mut m, PadInput { confirm: true, ..Default::default() }).touch.into_iter().collect();
+        let mut pts: Vec<_> = nav(
+            &mut m,
+            PadInput {
+                confirm: true,
+                ..Default::default()
+            },
+        )
+        .touch
+        .into_iter()
+        .collect();
         for _ in 0..20 {
             pts.extend(nav(&mut m, PadInput::default()).touch);
         }
-        assert!(!pts.is_empty() && pts.iter().all(|&p| p == (128, 150)), "{pts:?}");
+        assert!(
+            !pts.is_empty() && pts.iter().all(|&p| p == (128, 150)),
+            "{pts:?}"
+        );
     }
 
     #[test]
     fn y_activates_the_menu_hotspot_directly_without_the_pen() {
         let mut m = PadMapper::default();
         m.set_hotspots(&[Hotspot::new(0, 168, 56, 191).with_id(7)]);
-        let o = m.frame(&PadInput { menu: true, ..Default::default() });
+        let o = m.frame(&PadInput {
+            menu: true,
+            ..Default::default()
+        });
         assert_eq!(o.activate, Some(7));
         let mut pts: Vec<_> = o.touch.into_iter().collect();
         for _ in 0..30 {
@@ -1222,58 +1575,168 @@ mod tests {
         spots[3] = spots[3].with_id(12);
         let mut m = PadMapper::default();
         m.set_hotspots(&spots);
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        let o = nav(&mut m, PadInput { confirm: true, ..Default::default() });
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
+        let o = nav(
+            &mut m,
+            PadInput {
+                confirm: true,
+                ..Default::default()
+            },
+        );
         assert_eq!((o.activate, o.touch), (Some(11), None));
         nav(&mut m, PadInput::default());
-        let o = nav(&mut m, PadInput { back: true, ..Default::default() });
+        let o = nav(
+            &mut m,
+            PadInput {
+                back: true,
+                ..Default::default()
+            },
+        );
         assert_eq!((o.activate, o.touch), (Some(12), None));
         // The hotspot without an id still gets the pen tap.
         nav(&mut m, PadInput::default());
-        nav(&mut m, PadInput { walk: (0.0, -1.0), ..Default::default() });
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, 20);
-        let pts = click_path(&mut m, PadInput { confirm: true, ..Default::default() });
+        nav(
+            &mut m,
+            PadInput {
+                walk: (0.0, -1.0),
+                ..Default::default()
+            },
+        );
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            20,
+        );
+        let pts = click_path(
+            &mut m,
+            PadInput {
+                confirm: true,
+                ..Default::default()
+            },
+        );
         assert!(!pts.is_empty());
     }
 
     #[test]
     fn a_banner_over_the_world_keeps_the_walk_keys_but_a_dialogue_or_menu_does_not() {
         let hud = [Hotspot::new(0, 167, 52, 191)];
-        let banner = PadInput { menu_screen: true, banner: true, walk: (0.0, 1.0), ..Default::default() };
+        let banner = PadInput {
+            menu_screen: true,
+            banner: true,
+            walk: (0.0, 1.0),
+            ..Default::default()
+        };
         let mut m = walker();
         m.set_hotspots(&hud);
-        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, KEY_UP, "walks under the banner");
+        assert_eq!(
+            run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP,
+            KEY_UP,
+            "walks under the banner"
+        );
         // A message box on top of it is a dialogue.
-        assert_eq!(run(&mut m, PadInput { message: true, ..banner }, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
+        assert_eq!(
+            run(
+                &mut m,
+                PadInput {
+                    message: true,
+                    ..banner
+                },
+                CONTEXT_DEBOUNCE_FRAMES as usize + 2
+            )
+            .keys
+                & KEY_UP,
+            0
+        );
         // Widgets of its own: a menu.
         let mut m = walker();
         m.set_hotspots(&menu_spots());
-        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
+        assert_eq!(
+            run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP,
+            0
+        );
         // The HUD Menu button vanishes (Link walks under it): still the world.
         let mut m = walker();
         m.set_hotspots(&hud);
         run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2);
         m.set_hotspots(&[]);
-        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, KEY_UP);
+        assert_eq!(
+            run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP,
+            KEY_UP
+        );
         let mut m = walker();
-        assert_eq!(run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, KEY_UP);
+        assert_eq!(
+            run(&mut m, banner, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP,
+            KEY_UP
+        );
         // Not banner-sized (dialogue box): menu context as before.
         let mut m = walker();
         m.set_hotspots(&hud);
-        assert_eq!(run(&mut m, PadInput { banner: false, ..banner }, CONTEXT_DEBOUNCE_FRAMES as usize + 2).keys & KEY_UP, 0);
+        assert_eq!(
+            run(
+                &mut m,
+                PadInput {
+                    banner: false,
+                    ..banner
+                },
+                CONTEXT_DEBOUNCE_FRAMES as usize + 2
+            )
+            .keys
+                & KEY_UP,
+            0
+        );
     }
 
     #[test]
     fn a_message_box_over_a_live_screen_suspends_focus_and_forwards_a_and_b() {
-        let mut m = PadMapper::new(PadProfile { dialogue_keys: true, ..PadProfile::default() });
+        let mut m = PadMapper::new(PadProfile {
+            dialogue_keys: true,
+            ..PadProfile::default()
+        });
         m.set_hotspots(&menu_spots());
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        assert!(nav(&mut m, PadInput::default()).focus.is_some(), "focus navigation without a message");
-        let up = PadInput { message: true, ..Default::default() };
-        let o = nav(&mut m, PadInput { confirm: true, keys: KEY_A, ..up });
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
+        assert!(
+            nav(&mut m, PadInput::default()).focus.is_some(),
+            "focus navigation without a message"
+        );
+        let up = PadInput {
+            message: true,
+            ..Default::default()
+        };
+        let o = nav(
+            &mut m,
+            PadInput {
+                confirm: true,
+                keys: KEY_A,
+                ..up
+            },
+        );
         assert_eq!((o.focus, o.touch, o.activate), (None, None, None));
         assert_eq!(o.keys & KEY_A, KEY_A, "A reaches the text box");
-        let o = nav(&mut m, PadInput { back: true, keys: KEY_B, ..up });
+        let o = nav(
+            &mut m,
+            PadInput {
+                back: true,
+                keys: KEY_B,
+                ..up
+            },
+        );
         assert_eq!((o.touch, o.activate), (None, None));
         assert_eq!(o.keys & KEY_B, KEY_B);
         // The message went away: the focus is re-acquired.
@@ -1283,12 +1746,23 @@ mod tests {
     #[test]
     fn a_modal_widget_makes_the_world_a_menu_for_focus_navigation() {
         let mut m = PadMapper::default();
-        let bar: Vec<Hotspot> = vec![Hotspot::new(0, 162, 18, 191).with_modal().with_id(6), Hotspot::new(24, 167, 63, 191).with_modal().with_id(7), Hotspot::new(102, 162, 138, 191).with_modal().with_id(8)];
+        let bar: Vec<Hotspot> = vec![
+            Hotspot::new(0, 162, 18, 191).with_modal().with_id(6),
+            Hotspot::new(24, 167, 63, 191).with_modal().with_id(7),
+            Hotspot::new(102, 162, 138, 191).with_modal().with_id(8),
+        ];
         m.set_hotspots(&bar);
         // The 3D world is still on the touch screen (menu_screen false) but the bar takes the stick.
-        run(&mut m, PadInput::default(), CONTEXT_DEBOUNCE_FRAMES as usize + 1);
+        run(
+            &mut m,
+            PadInput::default(),
+            CONTEXT_DEBOUNCE_FRAMES as usize + 1,
+        );
         assert!(m.frame(&PadInput::default()).focus.is_some());
-        let o = m.frame(&PadInput { confirm: true, ..Default::default() });
+        let o = m.frame(&PadInput {
+            confirm: true,
+            ..Default::default()
+        });
         assert_eq!(o.touch, None);
         assert!(o.activate.is_some());
     }
@@ -1296,13 +1770,28 @@ mod tests {
     #[test]
     fn the_menu_button_left_after_the_bar_closed_does_not_keep_the_cursor_mode() {
         let mut m = walker();
-        let bar: Vec<Hotspot> = vec![Hotspot::new(0, 162, 18, 191).with_modal().with_id(6), Hotspot::new(24, 167, 63, 191).with_modal().with_id(7), Hotspot::new(102, 162, 138, 191).with_modal().with_id(8)];
+        let bar: Vec<Hotspot> = vec![
+            Hotspot::new(0, 162, 18, 191).with_modal().with_id(6),
+            Hotspot::new(24, 167, 63, 191).with_modal().with_id(7),
+            Hotspot::new(102, 162, 138, 191).with_modal().with_id(8),
+        ];
         m.set_hotspots(&bar);
-        run(&mut m, PadInput::default(), CONTEXT_DEBOUNCE_FRAMES as usize + 1);
+        run(
+            &mut m,
+            PadInput::default(),
+            CONTEXT_DEBOUNCE_FRAMES as usize + 1,
+        );
         assert!(m.frame(&PadInput::default()).focus.is_some());
         // The bar is gone; the game lists its HUD Menu button, still a modal-class widget.
         m.set_hotspots(&[Hotspot::new(0, 165, 56, 191).with_modal().with_id(9)]);
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 2);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize + 2,
+        );
         assert_eq!((o.keys & DPAD, o.touch, o.focus), (KEY_RIGHT, None, None));
         assert_eq!(o.cursor, None, "no stylus cursor");
     }
@@ -1310,25 +1799,75 @@ mod tests {
     #[test]
     fn rt_uses_the_item_and_rb_cycles_it_once_per_press_on_foot_only() {
         let mut m = walker();
-        let rt = PadInput { lever_up: true, ..Default::default() };
+        let rt = PadInput {
+            lever_up: true,
+            ..Default::default()
+        };
         assert!(m.frame(&rt).item.use_item, "edge on the press");
         assert!(!run(&mut m, rt, 5).item.use_item, "held: no repeat");
         m.frame(&PadInput::default());
         assert!(m.frame(&rt).item.use_item, "next press");
         // RB next, Select + RB previous; a held button does not repeat.
         m.frame(&PadInput::default());
-        assert_eq!(m.frame(&PadInput { whistle: true, ..Default::default() }).item.swap, 1);
-        assert_eq!(run(&mut m, PadInput { whistle: true, ..Default::default() }, 4).item.swap, 0);
+        assert_eq!(
+            m.frame(&PadInput {
+                whistle: true,
+                ..Default::default()
+            })
+            .item
+            .swap,
+            1
+        );
+        assert_eq!(
+            run(
+                &mut m,
+                PadInput {
+                    whistle: true,
+                    ..Default::default()
+                },
+                4
+            )
+            .item
+            .swap,
+            0
+        );
         m.frame(&PadInput::default());
-        assert_eq!(m.frame(&PadInput { whistle: true, alt: true, ..Default::default() }).item.swap, -1);
+        assert_eq!(
+            m.frame(&PadInput {
+                whistle: true,
+                alt: true,
+                ..Default::default()
+            })
+            .item
+            .swap,
+            -1
+        );
         // RT does not touch the DS keys or the pen.
         m.frame(&PadInput::default());
         let o = m.frame(&rt);
         assert_eq!((o.keys, o.touch), (0, None));
         // The train's RT / RB are its own (lever, whistle); a menu or a message box owns the buttons too.
-        for i in [PadInput { train: true, ..rt }, PadInput { menu_screen: true, ..rt }, PadInput { message: true, ..rt }, PadInput { pen: true, ..rt }] {
+        for i in [
+            PadInput { train: true, ..rt },
+            PadInput {
+                menu_screen: true,
+                ..rt
+            },
+            PadInput {
+                message: true,
+                ..rt
+            },
+            PadInput { pen: true, ..rt },
+        ] {
             let mut m = walker();
-            run(&mut m, PadInput { menu_screen: i.menu_screen, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 1);
+            run(
+                &mut m,
+                PadInput {
+                    menu_screen: i.menu_screen,
+                    ..Default::default()
+                },
+                CONTEXT_DEBOUNCE_FRAMES as usize + 1,
+            );
             assert!(!m.frame(&i).item.use_item, "{i:?}");
         }
     }
@@ -1337,25 +1876,68 @@ mod tests {
     fn the_item_pen_delta_is_a_slower_step_than_the_free_cursor_of_the_right_stick() {
         let mut m = walker();
         assert_eq!(m.frame(&PadInput::default()).item.delta, (0.0, 0.0));
-        assert_eq!(m.frame(&PadInput { cursor: (0.1, 0.1), ..Default::default() }).item.delta, (0.0, 0.0));
+        assert_eq!(
+            m.frame(&PadInput {
+                cursor: (0.1, 0.1),
+                ..Default::default()
+            })
+            .item
+            .delta,
+            (0.0, 0.0)
+        );
         // Full tilt up: ITEM_PEN_SPEED pixels toward the top of the screen (y down: negative).
-        let d = m.frame(&PadInput { cursor: (0.0, 1.0), ..Default::default() }).item.delta;
-        assert!(d.0.abs() < 1e-5 && (d.1 + ITEM_PEN_SPEED).abs() < 1e-4, "{d:?}");
-        let d = m.frame(&PadInput { cursor: (0.6, 0.0), ..Default::default() }).item.delta;
+        let d = m
+            .frame(&PadInput {
+                cursor: (0.0, 1.0),
+                ..Default::default()
+            })
+            .item
+            .delta;
+        assert!(
+            d.0.abs() < 1e-5 && (d.1 + ITEM_PEN_SPEED).abs() < 1e-4,
+            "{d:?}"
+        );
+        let d = m
+            .frame(&PadInput {
+                cursor: (0.6, 0.0),
+                ..Default::default()
+            })
+            .item
+            .delta;
         assert!(d.0 > 0.0 && d.0 < ITEM_PEN_SPEED && d.1 == 0.0, "{d:?}");
         // Same dead zone and response curve as the free cursor, at ITEM_PEN_SPEED / CURSOR_SPEED of its step.
         let mut c = walker();
         let before = c.cursor;
-        let o = c.frame(&PadInput { cursor: (1.0, 0.0), ..Default::default() });
-        assert!(((c.cursor.0 - before.0) * ITEM_PEN_SPEED / CURSOR_SPEED - o.item.delta.0).abs() < 1e-4);
+        let o = c.frame(&PadInput {
+            cursor: (1.0, 0.0),
+            ..Default::default()
+        });
+        assert!(
+            ((c.cursor.0 - before.0) * ITEM_PEN_SPEED / CURSOR_SPEED - o.item.delta.0).abs() < 1e-4
+        );
     }
 
     #[test]
     fn rt_held_is_a_level_that_survives_the_menu_context_but_not_the_train() {
         let mut m = walker();
-        let rt = PadInput { lever_up: true, ..Default::default() };
+        let rt = PadInput {
+            lever_up: true,
+            ..Default::default()
+        };
         assert!(m.frame(&rt).item.held);
-        assert!(run(&mut m, PadInput { menu_screen: true, ..rt }, 30).item.held, "bombchu view etc.");
+        assert!(
+            run(
+                &mut m,
+                PadInput {
+                    menu_screen: true,
+                    ..rt
+                },
+                30
+            )
+            .item
+            .held,
+            "bombchu view etc."
+        );
         assert!(!m.frame(&PadInput { train: true, ..rt }).item.held);
         assert!(!m.frame(&PadInput::default()).item.held);
     }
@@ -1365,36 +1947,110 @@ mod tests {
         // PH: with an item equipped the game lists its item icon (and, after the item bar was used, the Items button) as widgets.
         let mut m = walker();
         m.set_hotspots(&[Hotspot::new(228, 0, 255, 28).with_hud().with_id(1)]);
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 5);
-        assert_eq!((o.keys & DPAD, o.touch, o.focus, o.cursor), (KEY_RIGHT, None, None, None));
-        m.set_hotspots(&[Hotspot::new(228, 0, 255, 28).with_hud().with_id(1), Hotspot::new(0, 165, 56, 191).with_modal().with_id(2), Hotspot::new(201, 165, 255, 191).with_hud().with_id(3)]);
-        let o = run(&mut m, PadInput { walk: (0.0, 1.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize + 5);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize + 5,
+        );
+        assert_eq!(
+            (o.keys & DPAD, o.touch, o.focus, o.cursor),
+            (KEY_RIGHT, None, None, None)
+        );
+        m.set_hotspots(&[
+            Hotspot::new(228, 0, 255, 28).with_hud().with_id(1),
+            Hotspot::new(0, 165, 56, 191).with_modal().with_id(2),
+            Hotspot::new(201, 165, 255, 191).with_hud().with_id(3),
+        ]);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (0.0, 1.0),
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize + 5,
+        );
         assert_eq!((o.keys & DPAD, o.focus), (KEY_UP, None));
         // A real menu (the bar's own buttons) still takes it.
-        m.set_hotspots(&[Hotspot::new(228, 0, 255, 28).with_hud().with_id(1), Hotspot::new(0, 162, 18, 191).with_modal().with_id(4), Hotspot::new(102, 162, 138, 191).with_modal().with_id(5)]);
-        let o = run(&mut m, PadInput::default(), CONTEXT_DEBOUNCE_FRAMES as usize + 2);
+        m.set_hotspots(&[
+            Hotspot::new(228, 0, 255, 28).with_hud().with_id(1),
+            Hotspot::new(0, 162, 18, 191).with_modal().with_id(4),
+            Hotspot::new(102, 162, 138, 191).with_modal().with_id(5),
+        ]);
+        let o = run(
+            &mut m,
+            PadInput::default(),
+            CONTEXT_DEBOUNCE_FRAMES as usize + 2,
+        );
         assert!(o.focus.is_some());
     }
 
     #[test]
-    fn a_reported_message_box_is_advanced_by_the_keys_wherever_the_cursor_is_without_the_profile_flag() {
+    fn a_reported_message_box_is_advanced_by_the_keys_wherever_the_cursor_is_without_the_profile_flag(
+    ) {
         // PH profile: no blanket dialogue keys, only the message probe.
         let mut m = PadMapper::new(PadProfile::default());
         m.set_hotspots(&[Hotspot::new(0, 167, 52, 191)]);
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         // The free cursor was moved far from the box.
-        run(&mut m, PadInput { menu_screen: true, cursor: (1.0, 0.0), ..Default::default() }, 5);
-        let up = PadInput { menu_screen: true, message: true, ..Default::default() };
-        let o = m.frame(&PadInput { confirm: true, keys: KEY_A, ..up });
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                cursor: (1.0, 0.0),
+                ..Default::default()
+            },
+            5,
+        );
+        let up = PadInput {
+            menu_screen: true,
+            message: true,
+            ..Default::default()
+        };
+        let o = m.frame(&PadInput {
+            confirm: true,
+            keys: KEY_A,
+            ..up
+        });
         assert_eq!((o.touch, o.activate), (None, None));
         assert_eq!(o.keys & KEY_A, KEY_A);
         assert!(run(&mut m, up, 30).touch.is_none(), "no pen tap follows");
         // Without a reported message and without the profile flag, A still taps the text box (unknown screens).
         let mut m = PadMapper::new(PadProfile::default());
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        let mut pts: Vec<_> = m.frame(&PadInput { menu_screen: true, confirm: true, ..Default::default() }).touch.into_iter().collect();
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
+        let mut pts: Vec<_> = m
+            .frame(&PadInput {
+                menu_screen: true,
+                confirm: true,
+                ..Default::default()
+            })
+            .touch
+            .into_iter()
+            .collect();
         for _ in 0..20 {
-            pts.extend(m.frame(&PadInput { menu_screen: true, ..Default::default() }).touch);
+            pts.extend(
+                m.frame(&PadInput {
+                    menu_screen: true,
+                    ..Default::default()
+                })
+                .touch,
+            );
         }
         assert!(!pts.is_empty());
     }
@@ -1404,12 +2060,23 @@ mod tests {
         // A conversation: world, box, a gap where the probe is false on a menu-looking touch screen, next box.
         let mut m = PadMapper::new(PadProfile::default());
         run(&mut m, PadInput::default(), 5);
-        let up = PadInput { menu_screen: true, message: true, ..Default::default() };
+        let up = PadInput {
+            menu_screen: true,
+            message: true,
+            ..Default::default()
+        };
         run(&mut m, up, 30);
-        let gap = PadInput { menu_screen: true, ..Default::default() };
+        let gap = PadInput {
+            menu_screen: true,
+            ..Default::default()
+        };
         let mut pts = Vec::new();
         for n in 0..(QUIET_FRAMES as usize - 5) {
-            let o = m.frame(&PadInput { confirm: n % 8 == 0, keys: if n % 8 == 0 { KEY_A } else { 0 }, ..gap });
+            let o = m.frame(&PadInput {
+                confirm: n % 8 == 0,
+                keys: if n % 8 == 0 { KEY_A } else { 0 },
+                ..gap
+            });
             pts.extend(o.touch);
             if n % 8 == 0 {
                 assert_eq!(o.keys & KEY_A, KEY_A, "A reaches the game as a key");
@@ -1418,26 +2085,63 @@ mod tests {
         assert!(pts.is_empty(), "no phantom pen in the gap: {pts:?}");
         // A screen that has been a menu for a long time without anything (title screen) still takes the tap.
         run(&mut m, gap, 20);
-        let mut pts: Vec<_> = m.frame(&PadInput { confirm: true, ..gap }).touch.into_iter().collect();
+        let mut pts: Vec<_> = m
+            .frame(&PadInput {
+                confirm: true,
+                ..gap
+            })
+            .touch
+            .into_iter()
+            .collect();
         pts.extend((0..20).filter_map(|_| m.frame(&gap).touch));
         assert!(!pts.is_empty());
     }
 
     #[test]
     fn dialogue_keys_forward_a_and_b_instead_of_tapping_the_text_box() {
-        let mut m = PadMapper::new(PadProfile { dialogue_keys: true, ..PadProfile::default() });
+        let mut m = PadMapper::new(PadProfile {
+            dialogue_keys: true,
+            ..PadProfile::default()
+        });
         m.set_hotspots(&[Hotspot::new(200, 168, 255, 191).with_id(5)]);
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        let o = nav(&mut m, PadInput { confirm: true, keys: KEY_A | KEY_B, ..Default::default() });
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
+        let o = nav(
+            &mut m,
+            PadInput {
+                confirm: true,
+                keys: KEY_A | KEY_B,
+                ..Default::default()
+            },
+        );
         assert_eq!(o.keys & (KEY_A | KEY_B), KEY_A | KEY_B);
         assert_eq!((o.touch, o.activate), (None, None));
-        assert!(run(&mut m, PadInput { menu_screen: true, ..Default::default() }, 20).touch.is_none());
+        assert!(run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            20
+        )
+        .touch
+        .is_none());
     }
 
     #[test]
     fn a_menu_screen_turns_the_left_stick_into_a_cursor_and_a_into_a_click() {
         let mut m = walker();
-        let menu = |walk| PadInput { walk, menu_screen: true, ..Default::default() };
+        let menu = |walk| PadInput {
+            walk,
+            menu_screen: true,
+            ..Default::default()
+        };
         // Debounced: the first frames of the menu screen still walk.
         let o = run(&mut m, menu((1.0, 0.0)), 3);
         assert_eq!((o.keys, o.touch), (KEY_RIGHT, None));
@@ -1446,37 +2150,92 @@ mod tests {
         let c = o.cursor.expect("cursor visible in a menu");
         assert!(c.0 > 128, "{c:?}");
         // A clicks at the cursor for the minimum tap duration.
-        let mut pts = vec![m.frame(&PadInput { confirm: true, menu_screen: true, ..Default::default() }).touch];
+        let mut pts = vec![
+            m.frame(&PadInput {
+                confirm: true,
+                menu_screen: true,
+                ..Default::default()
+            })
+            .touch,
+        ];
         pts.extend((0..20).map(|_| m.frame(&menu((0.0, 0.0))).touch));
         let clicks: Vec<_> = pts.iter().flatten().collect();
         assert_eq!(clicks.len(), TAP_FRAMES as usize);
-        assert!(clicks.iter().all(|&&p| p == (c.0, c.1)), "{clicks:?} vs {c:?}");
+        assert!(
+            clicks.iter().all(|&&p| p == (c.0, c.1)),
+            "{clicks:?} vs {c:?}"
+        );
         // Spin is disabled in menus.
-        let o = m.frame(&PadInput { spin: true, menu_screen: true, ..Default::default() });
+        let o = m.frame(&PadInput {
+            spin: true,
+            menu_screen: true,
+            ..Default::default()
+        });
         assert_eq!(o.touch, None);
         // Back to the 3D world: walking again.
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         assert_eq!((o.keys, o.touch), (KEY_RIGHT, None));
     }
 
     #[test]
     fn a_short_menu_flicker_does_not_change_the_mode() {
         let mut m = walker();
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize - 1);
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize - 1,
+        );
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            1,
+        );
         assert_eq!(o.keys, KEY_RIGHT);
     }
 
     #[test]
     fn toggle_switches_between_walking_and_cursor_mode() {
         let mut m = walker();
-        m.frame(&PadInput { toggle: true, ..Default::default() });
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 3);
+        m.frame(&PadInput {
+            toggle: true,
+            ..Default::default()
+        });
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            3,
+        );
         assert_eq!((o.keys & DPAD, o.touch), (0, None));
         assert!(o.cursor.unwrap().0 > 128);
         m.frame(&PadInput::default());
-        m.frame(&PadInput { toggle: true, ..Default::default() });
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, 1);
+        m.frame(&PadInput {
+            toggle: true,
+            ..Default::default()
+        });
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            1,
+        );
         assert_eq!(o.keys, KEY_RIGHT);
     }
 
@@ -1484,19 +2243,34 @@ mod tests {
     fn menu_spots() -> Vec<Hotspot> {
         let mut back = Hotspot::new(0, 162, 29, 191);
         back.back = true;
-        vec![Hotspot::new(17, 42, 241, 94), Hotspot::new(17, 100, 241, 152), Hotspot::new(50, 156, 208, 186), back]
+        vec![
+            Hotspot::new(17, 42, 241, 94),
+            Hotspot::new(17, 100, 241, 152),
+            Hotspot::new(50, 156, 208, 186),
+            back,
+        ]
     }
 
     /// A mapper in a menu context with `menu_spots`, debounce already elapsed.
     fn nav_mapper() -> PadMapper {
         let mut m = PadMapper::default();
         m.set_hotspots(&menu_spots());
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         m
     }
 
     fn nav(m: &mut PadMapper, i: PadInput) -> PadOutput {
-        m.frame(&PadInput { menu_screen: true, ..i })
+        m.frame(&PadInput {
+            menu_screen: true,
+            ..i
+        })
     }
 
     /// Press `i` for one frame then release, returning the pen path of the following frames.
@@ -1512,18 +2286,41 @@ mod tests {
     fn stick_and_dpad_move_the_focus_between_buttons_and_a_clicks_the_focus() {
         let mut m = nav_mapper();
         let o = nav(&mut m, PadInput::default());
-        assert_eq!(o.focus, Some(Hotspot::new(17, 42, 241, 94)), "first button focused on entry");
+        assert_eq!(
+            o.focus,
+            Some(Hotspot::new(17, 42, 241, 94)),
+            "first button focused on entry"
+        );
         // Left stick down, then released, then D-pad down: two jumps.
-        let o = nav(&mut m, PadInput { walk: (0.0, -1.0), ..Default::default() });
+        let o = nav(
+            &mut m,
+            PadInput {
+                walk: (0.0, -1.0),
+                ..Default::default()
+            },
+        );
         assert_eq!(o.focus, Some(Hotspot::new(17, 100, 241, 152)));
         nav(&mut m, PadInput::default());
-        let o = nav(&mut m, PadInput { keys: KEY_DOWN, ..Default::default() });
+        let o = nav(
+            &mut m,
+            PadInput {
+                keys: KEY_DOWN,
+                ..Default::default()
+            },
+        );
         assert_eq!(o.focus, Some(Hotspot::new(50, 156, 208, 186)));
         assert_eq!(o.keys & KEY_DOWN, 0, "D-pad is consumed by the focus");
         // The left stick no longer moves a free cursor.
         assert_eq!(o.touch, None);
         // A presses the centre of the focused button for at least the minimum tap time.
-        let pts = click_path(&mut m, PadInput { confirm: true, keys: KEY_A, ..Default::default() });
+        let pts = click_path(
+            &mut m,
+            PadInput {
+                confirm: true,
+                keys: KEY_A,
+                ..Default::default()
+            },
+        );
         assert_eq!(pts.len(), TAP_FRAMES as usize);
         assert!(pts.iter().all(|&p| p == (129, 171)), "{pts:?}");
     }
@@ -1531,28 +2328,68 @@ mod tests {
     #[test]
     fn b_clicks_the_back_hotspot_and_does_nothing_without_one() {
         let mut m = nav_mapper();
-        let pts = click_path(&mut m, PadInput { back: true, ..Default::default() });
+        let pts = click_path(
+            &mut m,
+            PadInput {
+                back: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(pts.len(), TAP_FRAMES as usize);
         assert!(pts.iter().all(|&p| p == (14, 176)), "{pts:?}");
         let mut no_back = menu_spots();
         no_back.pop();
         m.set_hotspots(&no_back);
-        assert!(click_path(&mut m, PadInput { back: true, ..Default::default() }).is_empty());
+        assert!(click_path(
+            &mut m,
+            PadInput {
+                back: true,
+                ..Default::default()
+            }
+        )
+        .is_empty());
     }
 
     #[test]
     fn l3_and_missing_hotspots_fall_back_to_the_free_cursor() {
         // L3 forces cursor mode: the left stick moves the cursor, no focus outline.
         let mut m = nav_mapper();
-        m.frame(&PadInput { toggle: true, menu_screen: true, ..Default::default() });
+        m.frame(&PadInput {
+            toggle: true,
+            menu_screen: true,
+            ..Default::default()
+        });
         nav(&mut m, PadInput::default());
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), menu_screen: true, ..Default::default() }, 3);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                menu_screen: true,
+                ..Default::default()
+            },
+            3,
+        );
         assert_eq!(o.focus, None);
         assert!(o.cursor.unwrap().0 > 128);
         // Without hotspots (no provider / unknown screen) the old behaviour stays.
         let mut m = PadMapper::default();
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), menu_screen: true, ..Default::default() }, 3);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                menu_screen: true,
+                ..Default::default()
+            },
+            3,
+        );
         assert_eq!(o.focus, None);
         assert!(o.cursor.unwrap().0 > 128);
     }
@@ -1561,7 +2398,14 @@ mod tests {
     fn walking_in_the_3d_world_ignores_hotspots() {
         let mut m = walker();
         m.set_hotspots(&menu_spots());
-        let o = run(&mut m, PadInput { walk: (1.0, 0.0), ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        let o = run(
+            &mut m,
+            PadInput {
+                walk: (1.0, 0.0),
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         assert_eq!((o.keys, o.touch, o.focus), (KEY_RIGHT, None, None));
     }
 
@@ -1569,7 +2413,14 @@ mod tests {
     fn dialogue_mapper() -> PadMapper {
         let mut m = PadMapper::default();
         m.set_hotspots(&[Hotspot::new(0, 170, 50, 191)]);
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         m
     }
 
@@ -1578,21 +2429,45 @@ mod tests {
         let mut m = dialogue_mapper();
         let o = nav(&mut m, PadInput::default());
         assert_eq!(o.focus, None, "no focus outline over a dialogue");
-        let first = nav(&mut m, PadInput { confirm: true, keys: KEY_A, ..Default::default() });
-        assert_eq!(first.keys & KEY_A, 0, "the tap replaces the A key (no double advance)");
+        let first = nav(
+            &mut m,
+            PadInput {
+                confirm: true,
+                keys: KEY_A,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            first.keys & KEY_A,
+            0,
+            "the tap replaces the A key (no double advance)"
+        );
         let mut pts: Vec<_> = first.touch.into_iter().collect();
         for _ in 0..20 {
             pts.extend(nav(&mut m, PadInput::default()).touch);
         }
         assert_eq!(pts.len(), TAP_FRAMES as usize);
-        assert!(pts.iter().all(|&p| p == (128, 150)), "taps the text box, not the Menu button: {pts:?}");
+        assert!(
+            pts.iter().all(|&p| p == (128, 150)),
+            "taps the text box, not the Menu button: {pts:?}"
+        );
     }
 
     #[test]
     fn a_menu_with_other_buttons_next_to_the_hud_menu_button_is_still_navigated() {
         let mut m = PadMapper::default();
-        m.set_hotspots(&[Hotspot::new(0, 170, 50, 191), Hotspot::new(60, 160, 120, 190)]);
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
+        m.set_hotspots(&[
+            Hotspot::new(0, 170, 50, 191),
+            Hotspot::new(60, 160, 120, 190),
+        ]);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
         let o = nav(&mut m, PadInput::default());
         assert!(o.focus.is_some());
     }
@@ -1600,14 +2475,35 @@ mod tests {
     #[test]
     fn a_clicks_the_cursor_once_the_player_moved_it_in_a_dialogue() {
         let mut m = dialogue_mapper();
-        run(&mut m, PadInput { cursor: (1.0, 0.0), menu_screen: true, ..Default::default() }, 3);
+        run(
+            &mut m,
+            PadInput {
+                cursor: (1.0, 0.0),
+                menu_screen: true,
+                ..Default::default()
+            },
+            3,
+        );
         let c = m.cursor;
-        let pts = click_path(&mut m, PadInput { confirm: true, ..Default::default() });
-        assert!(pts.iter().all(|&p| p == (c.0.round() as u8, c.1.round() as u8)), "{pts:?} vs {c:?}");
+        let pts = click_path(
+            &mut m,
+            PadInput {
+                confirm: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            pts.iter()
+                .all(|&p| p == (c.0.round() as u8, c.1.round() as u8)),
+            "{pts:?} vs {c:?}"
+        );
     }
 
     fn arrow(x: u8, dir: ArrowDir) -> Arrow {
-        Arrow { rect: Hotspot::new(x, 79, x + 32, 111), dir }
+        Arrow {
+            rect: Hotspot::new(x, 79, x + 32, 111),
+            dir,
+        }
     }
 
     fn arrow_mapper() -> PadMapper {
@@ -1619,45 +2515,116 @@ mod tests {
     #[test]
     fn the_stick_taps_the_matching_block_arrow_and_keeps_walking() {
         let mut m = arrow_mapper();
-        let o = m.frame(&PadInput { walk: (-1.0, 0.0), ..Default::default() });
+        let o = m.frame(&PadInput {
+            walk: (-1.0, 0.0),
+            ..Default::default()
+        });
         assert_eq!(o.touch, Some((82, 95)), "left arrow centre");
         assert_eq!(o.keys & KEY_LEFT, KEY_LEFT, "the walk key stays");
         let mut pen = vec![o.touch];
         for _ in 0..12 {
-            pen.push(m.frame(&PadInput { walk: (-1.0, 0.0), ..Default::default() }).touch);
+            pen.push(
+                m.frame(&PadInput {
+                    walk: (-1.0, 0.0),
+                    ..Default::default()
+                })
+                .touch,
+            );
         }
         let down = pen.iter().take_while(|t| t.is_some()).count();
         assert_eq!(down, TAP_FRAMES as usize, "{pen:?}");
         // Right instead: the other button, after the pen was released.
         run(&mut m, PadInput::default(), 3);
-        let o = m.frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
+        let o = m.frame(&PadInput {
+            walk: (1.0, 0.0),
+            ..Default::default()
+        });
         assert_eq!(o.touch, Some((178, 95)));
     }
 
     #[test]
     fn no_arrow_in_that_direction_or_a_small_tilt_or_a_menu_taps_nothing() {
         let mut m = arrow_mapper();
-        assert_eq!(m.frame(&PadInput { walk: (0.0, 1.0), ..Default::default() }).touch, None, "no up arrow");
+        assert_eq!(
+            m.frame(&PadInput {
+                walk: (0.0, 1.0),
+                ..Default::default()
+            })
+            .touch,
+            None,
+            "no up arrow"
+        );
         let mut m = arrow_mapper();
-        assert_eq!(m.frame(&PadInput { walk: (-0.5, 0.0), ..Default::default() }).touch, None, "tilt below 0.6");
+        assert_eq!(
+            m.frame(&PadInput {
+                walk: (-0.5, 0.0),
+                ..Default::default()
+            })
+            .touch,
+            None,
+            "tilt below 0.6"
+        );
         let mut m = arrow_mapper();
-        run(&mut m, PadInput { menu_screen: true, ..Default::default() }, CONTEXT_DEBOUNCE_FRAMES as usize);
-        assert_eq!(m.frame(&PadInput { walk: (-1.0, 0.0), menu_screen: true, ..Default::default() }).touch, None);
+        run(
+            &mut m,
+            PadInput {
+                menu_screen: true,
+                ..Default::default()
+            },
+            CONTEXT_DEBOUNCE_FRAMES as usize,
+        );
+        assert_eq!(
+            m.frame(&PadInput {
+                walk: (-1.0, 0.0),
+                menu_screen: true,
+                ..Default::default()
+            })
+            .touch,
+            None
+        );
     }
 
     #[test]
     fn the_dpad_works_too_and_a_held_stick_taps_again_later_without_flipping_axes_on_a_diagonal() {
         let mut m = arrow_mapper();
-        let o = m.frame(&PadInput { keys: KEY_RIGHT, ..Default::default() });
+        let o = m.frame(&PadInput {
+            keys: KEY_RIGHT,
+            ..Default::default()
+        });
         assert_eq!(o.touch, Some((178, 95)));
         // Held for a long time: taps again.
-        let taps = (0..80).filter(|_| m.frame(&PadInput { keys: KEY_RIGHT, ..Default::default() }).touch.is_some() && true).count();
+        let taps = (0..80)
+            .filter(|_| {
+                m.frame(&PadInput {
+                    keys: KEY_RIGHT,
+                    ..Default::default()
+                })
+                .touch
+                .is_some()
+                    && true
+            })
+            .count();
         assert!(taps >= 2 * TAP_FRAMES as usize, "{taps}");
         // A slightly diagonal stick keeps its horizontal direction (hysteresis) instead of flipping to up/down.
         let mut m = arrow_mapper();
-        m.frame(&PadInput { walk: (1.0, 0.0), ..Default::default() });
-        assert_eq!(m.arrow_stick_dir(&PadInput { walk: (0.7, 0.8), ..Default::default() }), Some(ArrowDir::Right));
-        assert_eq!(m.arrow_stick_dir(&PadInput { walk: (0.3, 0.95), ..Default::default() }), Some(ArrowDir::Up));
+        m.frame(&PadInput {
+            walk: (1.0, 0.0),
+            ..Default::default()
+        });
+        assert_eq!(
+            m.arrow_stick_dir(&PadInput {
+                walk: (0.7, 0.8),
+                ..Default::default()
+            }),
+            Some(ArrowDir::Right)
+        );
+        assert_eq!(
+            m.arrow_stick_dir(&PadInput {
+                walk: (0.3, 0.95),
+                ..Default::default()
+            }),
+            Some(ArrowDir::Up)
+        );
     }
 
     fn tr(i: PadInput) -> PadInput {
@@ -1667,17 +2634,40 @@ mod tests {
     #[test]
     fn train_right_stick_looks_around_and_does_not_move_the_cursor() {
         let mut m = PadMapper::default();
-        let o = m.frame(&tr(PadInput { cursor: (1.0, 0.0), ..Default::default() }));
+        let o = m.frame(&tr(PadInput {
+            cursor: (1.0, 0.0),
+            ..Default::default()
+        }));
         assert_eq!(o.train.map(|c| c.camera), Some((1.0, 0.0)));
         assert_eq!(o.cursor, None, "no free cursor in the train");
-        let o = m.frame(&tr(PadInput { cursor: (0.0, -1.0), ..Default::default() }));
+        let o = m.frame(&tr(PadInput {
+            cursor: (0.0, -1.0),
+            ..Default::default()
+        }));
         assert_eq!(o.train.map(|c| c.camera), Some((0.0, -1.0)));
         // Inside the dead zone nothing is commanded; the camera is a level (every frame while tilted).
-        assert_eq!(m.frame(&tr(PadInput { cursor: (0.1, 0.1), ..Default::default() })).train, None);
-        let half = m.frame(&tr(PadInput { cursor: (0.6, 0.0), ..Default::default() })).train.unwrap().camera;
+        assert_eq!(
+            m.frame(&tr(PadInput {
+                cursor: (0.1, 0.1),
+                ..Default::default()
+            }))
+            .train,
+            None
+        );
+        let half = m
+            .frame(&tr(PadInput {
+                cursor: (0.6, 0.0),
+                ..Default::default()
+            }))
+            .train
+            .unwrap()
+            .camera;
         assert!(half.0 > 0.4 && half.0 < 0.6 && half.1 == 0.0, "{half:?}");
         // Outside the train the right stick is still the free cursor and no camera is commanded.
-        let o = m.frame(&PadInput { cursor: (1.0, 0.0), ..Default::default() });
+        let o = m.frame(&PadInput {
+            cursor: (1.0, 0.0),
+            ..Default::default()
+        });
         assert_eq!(o.train, None);
         assert!(o.cursor.is_some());
     }
@@ -1685,11 +2675,27 @@ mod tests {
     #[test]
     fn train_lever_is_edge_triggered_then_repeats_while_held() {
         let mut m = PadMapper::default();
-        let up = tr(PadInput { lever_up: true, ..Default::default() });
-        let fired: Vec<usize> = (0..70).filter(|_| true).map(|_| m.frame(&up).train).enumerate().filter_map(|(n, c)| c.map(|c| {
-            assert_eq!(c, TrainCmd { lever: 1, ..Default::default() });
-            n
-        })).collect();
+        let up = tr(PadInput {
+            lever_up: true,
+            ..Default::default()
+        });
+        let fired: Vec<usize> = (0..70)
+            .filter(|_| true)
+            .map(|_| m.frame(&up).train)
+            .enumerate()
+            .filter_map(|(n, c)| {
+                c.map(|c| {
+                    assert_eq!(
+                        c,
+                        TrainCmd {
+                            lever: 1,
+                            ..Default::default()
+                        }
+                    );
+                    n
+                })
+            })
+            .collect();
         assert_eq!(fired, vec![0, 25, 37, 49, 61]);
         assert_eq!(m.frame(&tr(PadInput::default())).train, None);
         assert_eq!(m.frame(&up).train.map(|c| c.lever), Some(1));
@@ -1698,24 +2704,67 @@ mod tests {
     #[test]
     fn train_left_stick_is_a_steering_level_unless_a_menu_or_a_message_owns_it() {
         let mut m = PadMapper::default();
-        let c = m.frame(&tr(PadInput { walk: (0.0, 1.0), ..Default::default() })).train.unwrap();
+        let c = m
+            .frame(&tr(PadInput {
+                walk: (0.0, 1.0),
+                ..Default::default()
+            }))
+            .train
+            .unwrap();
         assert!(c.steer.0 == 0.0 && c.steer.1 > 0.9, "{c:?}");
-        let half = m.frame(&tr(PadInput { walk: (0.6, 0.0), ..Default::default() })).train.unwrap().steer;
+        let half = m
+            .frame(&tr(PadInput {
+                walk: (0.6, 0.0),
+                ..Default::default()
+            }))
+            .train
+            .unwrap()
+            .steer;
         assert!(half.0 > 0.3 && half.0 < 0.7 && half.1 == 0.0, "{half:?}");
         // Dead zone: nothing.
-        assert_eq!(m.frame(&tr(PadInput { walk: (0.1, 0.05), ..Default::default() })).train, None);
+        assert_eq!(
+            m.frame(&tr(PadInput {
+                walk: (0.1, 0.05),
+                ..Default::default()
+            }))
+            .train,
+            None
+        );
         // A message box keeps the stick out of the steering.
-        let c = m.frame(&tr(PadInput { walk: (0.0, 1.0), message: true, ..Default::default() })).train;
+        let c = m
+            .frame(&tr(PadInput {
+                walk: (0.0, 1.0),
+                message: true,
+                ..Default::default()
+            }))
+            .train;
         assert_eq!(c.map(|c| c.steer), None);
         // So does a menu focus (the sea chart's back arrow, a modal widget).
         let mut m = PadMapper::default();
-        m.set_hotspots(&[Hotspot::new(0, 162, 18, 191).with_modal().with_id(6), Hotspot::new(102, 162, 138, 191).with_modal().with_id(8)]);
-        let o = run(&mut m, tr(PadInput { walk: (0.0, 1.0), ..Default::default() }), CONTEXT_DEBOUNCE_FRAMES as usize + 3);
+        m.set_hotspots(&[
+            Hotspot::new(0, 162, 18, 191).with_modal().with_id(6),
+            Hotspot::new(102, 162, 138, 191).with_modal().with_id(8),
+        ]);
+        let o = run(
+            &mut m,
+            tr(PadInput {
+                walk: (0.0, 1.0),
+                ..Default::default()
+            }),
+            CONTEXT_DEBOUNCE_FRAMES as usize + 3,
+        );
         assert!(o.focus.is_some());
         assert_eq!(o.train.map(|c| c.steer), None);
         // Outside the train the stick is not a steering command.
         let mut m = PadMapper::default();
-        assert_eq!(m.frame(&PadInput { walk: (0.0, 1.0), ..Default::default() }).train, None);
+        assert_eq!(
+            m.frame(&PadInput {
+                walk: (0.0, 1.0),
+                ..Default::default()
+            })
+            .train,
+            None
+        );
     }
 
     #[test]
@@ -1724,30 +2773,67 @@ mod tests {
         // the stick keeps steering, the shoulder / trigger commands keep working and no cursor appears.
         let mut m = PadMapper::default();
         m.set_hotspots(&[Hotspot::new(208, 170, 255, 191).with_modal().with_id(9)]);
-        let note = tr(PadInput { menu_screen: true, walk: (0.0, 1.0), ..Default::default() });
+        let note = tr(PadInput {
+            menu_screen: true,
+            walk: (0.0, 1.0),
+            ..Default::default()
+        });
         let o = run(&mut m, note, CONTEXT_DEBOUNCE_FRAMES as usize + 5);
         let c = o.train.expect("steering continues");
         assert!(c.steer.1 > 0.9, "{c:?}");
         assert_eq!(o.cursor, None);
-        let o = m.frame(&tr(PadInput { menu_screen: true, walk: (0.0, 1.0), lever_up: true, whistle: true, ..Default::default() }));
+        let o = m.frame(&tr(PadInput {
+            menu_screen: true,
+            walk: (0.0, 1.0),
+            lever_up: true,
+            whistle: true,
+            ..Default::default()
+        }));
         let c = o.train.unwrap();
         assert!(c.lever == 1 && c.whistle && c.steer.1 > 0.9, "{c:?}");
         // A blocking message (the game pauses the ship) keeps taking the stick.
-        let o = m.frame(&tr(PadInput { menu_screen: true, message: true, walk: (0.0, 1.0), ..Default::default() }));
+        let o = m.frame(&tr(PadInput {
+            menu_screen: true,
+            message: true,
+            walk: (0.0, 1.0),
+            ..Default::default()
+        }));
         assert_eq!(o.train.map(|c| c.steer), None);
     }
 
     #[test]
     fn train_lt_lowers_the_lever_and_is_not_the_pen() {
         let mut m = PadMapper::default();
-        let o = m.frame(&tr(PadInput { pen: true, lever_down: true, ..Default::default() }));
+        let o = m.frame(&tr(PadInput {
+            pen: true,
+            lever_down: true,
+            ..Default::default()
+        }));
         assert_eq!(o.train.map(|c| c.lever), Some(-1));
         assert_eq!(o.touch, None);
-        let o = run(&mut m, tr(PadInput { pen: true, lever_down: true, ..Default::default() }), 5);
+        let o = run(
+            &mut m,
+            tr(PadInput {
+                pen: true,
+                lever_down: true,
+                ..Default::default()
+            }),
+            5,
+        );
         assert_eq!(o.touch, None);
         // Outside the train LT is still the pen and nothing is commanded.
         let mut m = PadMapper::default();
-        let o = run(&mut m, PadInput { pen: true, lever_down: true, lever_up: true, whistle: true, ..Default::default() }, 3);
+        let o = run(
+            &mut m,
+            PadInput {
+                pen: true,
+                lever_down: true,
+                lever_up: true,
+                whistle: true,
+                ..Default::default()
+            },
+            3,
+        );
         assert!(o.touch.is_some());
         assert_eq!(o.train, None);
     }
@@ -1755,7 +2841,10 @@ mod tests {
     #[test]
     fn train_whistle_is_a_level_while_rb_is_held() {
         let mut m = PadMapper::default();
-        let w = tr(PadInput { whistle: true, ..Default::default() });
+        let w = tr(PadInput {
+            whistle: true,
+            ..Default::default()
+        });
         for _ in 0..5 {
             assert_eq!(m.frame(&w).train.map(|c| c.whistle), Some(true));
         }
@@ -1766,39 +2855,96 @@ mod tests {
     #[test]
     fn train_switch_follows_stick_and_dpad_edges_and_the_walk_keys_stay_off() {
         let mut m = walker();
-        let left = tr(PadInput { walk: (-0.9, 0.1), ..Default::default() });
+        let left = tr(PadInput {
+            walk: (-0.9, 0.1),
+            ..Default::default()
+        });
         let o = m.frame(&left);
         assert_eq!(o.train.and_then(|c| c.switch), Some(TrainDir::Left));
         assert_eq!(o.keys & DPAD, 0);
         assert_eq!(m.frame(&left).train.and_then(|c| c.switch), None);
         // A weak tilt releases it; the opposite direction fires at once.
-        assert_eq!(m.frame(&tr(PadInput { walk: (0.3, 0.0), ..Default::default() })).train.and_then(|c| c.switch), None);
-        assert_eq!(m.frame(&tr(PadInput { walk: (0.7, 0.0), ..Default::default() })).train.and_then(|c| c.switch), Some(TrainDir::Right));
+        assert_eq!(
+            m.frame(&tr(PadInput {
+                walk: (0.3, 0.0),
+                ..Default::default()
+            }))
+            .train
+            .and_then(|c| c.switch),
+            None
+        );
+        assert_eq!(
+            m.frame(&tr(PadInput {
+                walk: (0.7, 0.0),
+                ..Default::default()
+            }))
+            .train
+            .and_then(|c| c.switch),
+            Some(TrainDir::Right)
+        );
         m.frame(&tr(PadInput::default()));
-        let d = tr(PadInput { keys: KEY_LEFT, ..Default::default() });
-        assert_eq!(m.frame(&d).train.and_then(|c| c.switch), Some(TrainDir::Left));
+        let d = tr(PadInput {
+            keys: KEY_LEFT,
+            ..Default::default()
+        });
+        assert_eq!(
+            m.frame(&d).train.and_then(|c| c.switch),
+            Some(TrainDir::Left)
+        );
         assert_eq!(m.frame(&d).train.and_then(|c| c.switch), None);
         // Vertical tilt is not a switch.
         m.frame(&tr(PadInput::default()));
-        assert_eq!(m.frame(&tr(PadInput { walk: (0.2, -1.0), ..Default::default() })).train.and_then(|c| c.switch), None);
+        assert_eq!(
+            m.frame(&tr(PadInput {
+                walk: (0.2, -1.0),
+                ..Default::default()
+            }))
+            .train
+            .and_then(|c| c.switch),
+            None
+        );
     }
 
     #[test]
     fn leaving_the_train_context_rearms_the_edges() {
         let mut m = PadMapper::default();
-        let up = tr(PadInput { lever_up: true, ..Default::default() });
+        let up = tr(PadInput {
+            lever_up: true,
+            ..Default::default()
+        });
         assert!(m.frame(&up).train.is_some());
-        m.frame(&PadInput { lever_up: true, ..Default::default() });
+        m.frame(&PadInput {
+            lever_up: true,
+            ..Default::default()
+        });
         assert!(m.frame(&up).train.is_some());
     }
 
     #[test]
     fn while_shaking_the_right_stick_sweeps_the_pen_sideways_with_a_wobble_and_is_not_the_cursor() {
         let mut m = PadMapper::new(PadProfile::default());
-        let shake = PadInput { shake: true, cursor: (1.0, 0.0), ..Default::default() };
-        let right = run(&mut m, shake.clone(), 3).touch.expect("pen down while the stick is tilted");
-        let left = run(&mut m, PadInput { cursor: (-1.0, 0.0), ..shake.clone() }, 6).touch.expect("pen stays down");
-        assert!(right.0 > SHAKE_CENTER.0 as u8 + 50 && left.0 < SHAKE_CENTER.0 as u8 - 50, "x follows the stick: {right:?} {left:?}");
+        let shake = PadInput {
+            shake: true,
+            cursor: (1.0, 0.0),
+            ..Default::default()
+        };
+        let right = run(&mut m, shake.clone(), 3)
+            .touch
+            .expect("pen down while the stick is tilted");
+        let left = run(
+            &mut m,
+            PadInput {
+                cursor: (-1.0, 0.0),
+                ..shake.clone()
+            },
+            6,
+        )
+        .touch
+        .expect("pen stays down");
+        assert!(
+            right.0 > SHAKE_CENTER.0 as u8 + 50 && left.0 < SHAKE_CENTER.0 as u8 - 50,
+            "x follows the stick: {right:?} {left:?}"
+        );
         let mut ys = std::collections::HashSet::new();
         for _ in 0..12 {
             let t = run(&mut m, shake.clone(), 1).touch.unwrap();
@@ -1806,11 +2952,33 @@ mod tests {
             ys.insert(t.1);
         }
         assert!(ys.len() > 3, "the y wobble varies: {ys:?}");
-        assert_eq!(m.cursor, PadMapper::new(PadProfile::default()).cursor, "the free cursor did not move");
+        assert_eq!(
+            m.cursor,
+            PadMapper::new(PadProfile::default()).cursor,
+            "the free cursor did not move"
+        );
         // Neutral stick: pen up. Without the shake context the same stick moves the cursor and presses nothing.
-        assert_eq!(run(&mut m, PadInput { shake: true, ..Default::default() }, 8).touch, None);
+        assert_eq!(
+            run(
+                &mut m,
+                PadInput {
+                    shake: true,
+                    ..Default::default()
+                },
+                8
+            )
+            .touch,
+            None
+        );
         let mut m2 = PadMapper::new(PadProfile::default());
-        let o = run(&mut m2, PadInput { cursor: (1.0, 0.0), ..Default::default() }, 3);
+        let o = run(
+            &mut m2,
+            PadInput {
+                cursor: (1.0, 0.0),
+                ..Default::default()
+            },
+            3,
+        );
         assert_eq!(o.touch, None);
         assert!(m2.cursor.0 > 128.0);
     }

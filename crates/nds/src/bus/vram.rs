@@ -8,8 +8,12 @@
 use crate::iface::{TexMem, Vram2d};
 
 pub const VRAM_SIZE: usize = 0xA4000;
-const BANK_OFF: [u32; 9] = [0, 0x20000, 0x40000, 0x60000, 0x80000, 0x90000, 0x94000, 0x98000, 0xA0000];
-const BANK_SIZE: [u32; 9] = [0x20000, 0x20000, 0x20000, 0x20000, 0x10000, 0x4000, 0x4000, 0x8000, 0x4000];
+const BANK_OFF: [u32; 9] = [
+    0, 0x20000, 0x40000, 0x60000, 0x80000, 0x90000, 0x94000, 0x98000, 0xA0000,
+];
+const BANK_SIZE: [u32; 9] = [
+    0x20000, 0x20000, 0x20000, 0x20000, 0x10000, 0x4000, 0x4000, 0x8000, 0x4000,
+];
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone)]
@@ -20,7 +24,10 @@ struct PageMap {
 
 impl PageMap {
     fn new(shift: u32, pages: usize) -> Self {
-        PageMap { shift, e: vec![[NONE; 4]; pages] }
+        PageMap {
+            shift,
+            e: vec![[NONE; 4]; pages],
+        }
     }
     fn clear(&mut self) {
         for e in self.e.iter_mut() {
@@ -51,7 +58,9 @@ impl PageMap {
     }
     #[inline]
     fn r8(&self, mem: &[u8], off: u32) -> u8 {
-        let Some((en, p)) = self.entry(off) else { return 0 };
+        let Some((en, p)) = self.entry(off) else {
+            return 0;
+        };
         let mut v = 0;
         for &b in en.iter().take_while(|b| **b != NONE) {
             v |= mem[b as usize + p];
@@ -60,7 +69,9 @@ impl PageMap {
     }
     #[inline]
     fn r16(&self, mem: &[u8], off: u32) -> u16 {
-        let Some((en, p)) = self.entry(off) else { return 0 };
+        let Some((en, p)) = self.entry(off) else {
+            return 0;
+        };
         let mut v = 0;
         for &b in en.iter().take_while(|b| **b != NONE) {
             let a = b as usize + p;
@@ -70,7 +81,9 @@ impl PageMap {
     }
     #[inline]
     fn r32(&self, mem: &[u8], off: u32) -> u32 {
-        let Some((en, p)) = self.entry(off) else { return 0 };
+        let Some((en, p)) = self.entry(off) else {
+            return 0;
+        };
         let mut v = 0;
         for &b in en.iter().take_while(|b| **b != NONE) {
             let a = b as usize + p;
@@ -80,7 +93,9 @@ impl PageMap {
     }
     #[inline]
     fn w(&self, mem: &mut [u8], off: u32, val: u32, sz: u8) {
-        let Some((en, p)) = self.entry(off) else { return };
+        let Some((en, p)) = self.entry(off) else {
+            return;
+        };
         let en = *en;
         let bytes = val.to_le_bytes();
         for &b in en.iter().take_while(|b| **b != NONE) {
@@ -211,7 +226,9 @@ impl Vram {
                     match mst {
                         1 => self.abg.add(foff, base, size),
                         2 => self.aobj.add(foff, base, size),
-                        3 => self.texpal.add(((ofs & 1) + (ofs >> 1) * 4) * 0x4000, base, size),
+                        3 => self
+                            .texpal
+                            .add(((ofs & 1) + (ofs >> 1) * 4) * 0x4000, base, size),
                         4 => self.abgext.add((ofs & 1) * 0x4000, base, size),
                         5 => self.aobjext.add(0, base, 0x2000),
                         _ => {}
@@ -321,7 +338,11 @@ impl Vram2d for VramView<'_> {
     }
     fn obj_ext_pal16(&self, off: u32) -> u16 {
         let v = &*self.vram;
-        let m = if self.engine_b { &v.bobjext } else { &v.aobjext };
+        let m = if self.engine_b {
+            &v.bobjext
+        } else {
+            &v.aobjext
+        };
         m.r16(&v.mem, off & 0x1FFF)
     }
     fn lcdc16(&self, off: u32) -> u16 {
@@ -354,7 +375,10 @@ mod tests {
         // mirror every 512KB inside the 2MB region
         assert_eq!(v.cpu9_read(0x060C_0000, 2), 0x1234);
         assert_eq!(v.cpu9_read(0x0600_0000, 2), 0);
-        let view = VramView { vram: &mut v, engine_b: false };
+        let view = VramView {
+            vram: &mut v,
+            engine_b: false,
+        };
         assert_eq!(view.bg16(0x40000), 0x1234);
     }
 
@@ -381,7 +405,10 @@ mod tests {
         v.mem[0xA0000] = 0x33;
         assert_eq!(v.cpu9_read(0x0620_0000, 1), 0x11 | 0x22);
         assert_eq!(v.cpu9_read(0x0660_0000, 1), 0x33);
-        let view = VramView { vram: &mut v, engine_b: true };
+        let view = VramView {
+            vram: &mut v,
+            engine_b: true,
+        };
         assert_eq!(view.obj16(0), 0x33);
         v.set_cnt(2, 0x80 | 2 | (1 << 3)); // C -> ARM7 at +0x20000
         assert_eq!(v.vramstat(), 1);
@@ -403,11 +430,17 @@ mod tests {
         assert_eq!(v.tex_pal16(5 * 0x4000 + 2) & 0xFF, 0x5A);
         v.set_cnt(6, 0x80 | 5); // G -> OBJ ext pal
         v.mem[BANK_OFF[6] as usize + 4] = 0x42;
-        let view = VramView { vram: &mut v, engine_b: false };
+        let view = VramView {
+            vram: &mut v,
+            engine_b: false,
+        };
         assert_eq!(view.obj_ext_pal16(4) & 0xFF, 0x42);
         v.set_cnt(4, 0x80 | 4); // E -> BG ext pal
         v.mem[BANK_OFF[4] as usize + 0x6002] = 0x99;
-        let view = VramView { vram: &mut v, engine_b: false };
+        let view = VramView {
+            vram: &mut v,
+            engine_b: false,
+        };
         assert_eq!(view.bg_ext_pal16(0x6002) & 0xFF, 0x99);
     }
 }

@@ -67,7 +67,7 @@ fn sweep_overflow_disables() {
     a.write_reg8(0x63, 0xF0);
     a.write_reg8(0x64, 0x00);
     a.write_reg8(0x65, 0x86); // freq 0x600 = 1536; +768 = 2304 > 2047
-    // trigger-time overflow check kills it immediately
+                              // trigger-time overflow check kills it immediately
     assert_eq!(a.read_reg8(0x84) & 1, 0);
 
     let mut a = on();
@@ -170,7 +170,7 @@ fn fifo_threshold_signalling() {
     assert_eq!(a.fifo[0].len, 17);
     assert_eq!(a.timer_overflow(0), [true, false]); // 16 left
     assert_eq!(a.fifo[0].cur, 4 - 0); // 16th byte popped: sequence 1,2,3,4 repeating
-    // wrong timer: nothing
+                                      // wrong timer: nothing
     assert_eq!(a.timer_overflow(1), [false, true]); // empty B counts as <= 16
 }
 

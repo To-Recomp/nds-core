@@ -79,7 +79,9 @@ struct App {
 impl App {
     fn frame(&mut self) {
         self.frames += 1;
-        while self.next_poke < self.opts.pokes.len() && self.opts.pokes[self.next_poke].frame <= self.frames {
+        while self.next_poke < self.opts.pokes.len()
+            && self.opts.pokes[self.next_poke].frame <= self.frames
+        {
             let p = self.opts.pokes[self.next_poke];
             self.gba.bus.write8(p.addr, p.val);
             self.next_poke += 1;
@@ -140,16 +142,27 @@ impl App {
     }
 
     fn present(&mut self) {
-        let (Some(w), Some(surf)) = (&self.window, &mut self.surface) else { return };
+        let (Some(w), Some(surf)) = (&self.window, &mut self.surface) else {
+            return;
+        };
         let sz = w.inner_size();
-        let (Some(nw), Some(nh)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) else { return };
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) else {
+            return;
+        };
         if surf.resize(nw, nh).is_err() {
             return;
         }
-        let Ok(mut buf) = surf.buffer_mut() else { return };
+        let Ok(mut buf) = surf.buffer_mut() else {
+            return;
+        };
         let fb = self.gba.frame();
-        let scale = (sz.width as usize / FB_W).min(sz.height as usize / FB_H).max(1);
-        let (ox, oy) = ((sz.width as usize).saturating_sub(FB_W * scale) / 2, (sz.height as usize).saturating_sub(FB_H * scale) / 2);
+        let scale = (sz.width as usize / FB_W)
+            .min(sz.height as usize / FB_H)
+            .max(1);
+        let (ox, oy) = (
+            (sz.width as usize).saturating_sub(FB_W * scale) / 2,
+            (sz.height as usize).saturating_sub(FB_H * scale) / 2,
+        );
         buf.fill(0);
         for y in 0..FB_H * scale {
             let dy = oy + y;
@@ -174,8 +187,15 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title(self.opts.title.clone())
-            .with_inner_size(LogicalSize::new((FB_W as u32 * self.opts.scale) as f64, (FB_H as u32 * self.opts.scale) as f64));
-        let attrs = if self.opts.fullscreen { attrs.with_fullscreen(Some(Fullscreen::Borderless(None))) } else { attrs };
+            .with_inner_size(LogicalSize::new(
+                (FB_W as u32 * self.opts.scale) as f64,
+                (FB_H as u32 * self.opts.scale) as f64,
+            ));
+        let attrs = if self.opts.fullscreen {
+            attrs.with_fullscreen(Some(Fullscreen::Borderless(None)))
+        } else {
+            attrs
+        };
         let w = Arc::new(el.create_window(attrs).expect("window"));
         let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer context");
         self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("softbuffer surface"));
@@ -200,7 +220,9 @@ impl ApplicationHandler for App {
                     match c {
                         KeyCode::AltLeft | KeyCode::AltRight => self.alt = pressed,
                         KeyCode::Tab => self.fast_key = pressed,
-                        KeyCode::F11 | KeyCode::Enter if pressed && !event.repeat && (c == KeyCode::F11 || self.alt) => {
+                        KeyCode::F11 | KeyCode::Enter
+                            if pressed && !event.repeat && (c == KeyCode::F11 || self.alt) =>
+                        {
                             self.toggle_fullscreen();
                             return;
                         }

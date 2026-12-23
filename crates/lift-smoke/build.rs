@@ -5,7 +5,13 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=NDS_ROM");
-    for v in ["NDS_LIFT_MAX_BLOCKS", "NDS_LIFT_NO_OVERLAYS", "NDS_LIFT_NO_ARM7", "NDS_LIFT_NO_HEURISTICS", "NDS_LIFT_BLOCKS_PER_FILE"] {
+    for v in [
+        "NDS_LIFT_MAX_BLOCKS",
+        "NDS_LIFT_NO_OVERLAYS",
+        "NDS_LIFT_NO_ARM7",
+        "NDS_LIFT_NO_HEURISTICS",
+        "NDS_LIFT_BLOCKS_PER_FILE",
+    ] {
         println!("cargo:rerun-if-env-changed={v}");
     }
     println!("cargo:rerun-if-changed=build.rs");

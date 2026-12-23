@@ -340,7 +340,13 @@ fn main() {
 }
 "#;
 
-pub fn run(rom: &rom::Rom, rom_path: &str, frames: usize, opts: &gen::Options, work: Option<PathBuf>) -> Result<bool, String> {
+pub fn run(
+    rom: &rom::Rom,
+    rom_path: &str,
+    frames: usize,
+    opts: &gen::Options,
+    work: Option<PathBuf>,
+) -> Result<bool, String> {
     let work = work.unwrap_or_else(|| std::env::temp_dir().join("nds-lift-verify"));
     let src = work.join("src");
     std::fs::create_dir_all(src.join("gen")).map_err(|e| e.to_string())?;
@@ -356,7 +362,11 @@ pub fn run(rom: &rom::Rom, rom_path: &str, frames: usize, opts: &gen::Options, w
         ),
     )
     .map_err(|e| e.to_string())?;
-    std::fs::write(src.join("main.rs"), HARNESS.replace("RT_SOURCE_HERE", RT_SOURCE)).map_err(|e| e.to_string())?;
+    std::fs::write(
+        src.join("main.rs"),
+        HARNESS.replace("RT_SOURCE_HERE", RT_SOURCE),
+    )
+    .map_err(|e| e.to_string())?;
     let status = Command::new("cargo")
         .args(["run", "--release", "--manifest-path"])
         .arg(work.join("Cargo.toml"))

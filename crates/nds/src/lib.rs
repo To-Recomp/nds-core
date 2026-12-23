@@ -52,7 +52,13 @@ impl Nds {
         let (s7, i7, v7) = bus::boot::ARM7_SP;
         arm9.set_entry(info.arm9_entry, s9, i9, v9);
         arm7.set_entry(info.arm7_entry, s7, i7, v7);
-        Nds { bus, arm9, arm7, t9: 0, t7: 0 }
+        Nds {
+            bus,
+            arm9,
+            arm7,
+            t9: 0,
+            t7: 0,
+        }
     }
 
     pub fn set_code_provider(&mut self, p: Box<dyn CodeProvider>) {
@@ -69,7 +75,11 @@ impl Nds {
 
     fn run_slice(&mut self) {
         let start = self.t9.max(self.t7);
-        let end = self.bus.next_event_time().min(start + MAX_SLICE).max(start + 1);
+        let end = self
+            .bus
+            .next_event_time()
+            .min(start + MAX_SLICE)
+            .max(start + 1);
         if self.arm9.halted && self.bus.irq_wake(CpuId::Arm9) {
             self.arm9.halted = false;
         }
@@ -189,7 +199,10 @@ impl Nds {
             }
         }
         if ret.is_none() {
-            eprintln!("debug_call9: stopped at pc={:08x} crashed={} fault_pc={:08x} lr={:08x}", self.arm9.r[15], self.arm9.crashed, self.arm9.fault_pc, self.arm9.r[14]);
+            eprintln!(
+                "debug_call9: stopped at pc={:08x} crashed={} fault_pc={:08x} lr={:08x}",
+                self.arm9.r[15], self.arm9.crashed, self.arm9.fault_pc, self.arm9.r[14]
+            );
         }
         self.arm9.crashed = false;
         self.arm9.set_cpsr(saved_cpsr);

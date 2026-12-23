@@ -3,7 +3,9 @@ use super::Gpu3d;
 
 /// 4x4 matrix, column-major (`m[col*4+row]`), 20.12 fixed point.
 pub type Mat = [i32; 16];
-pub const IDENT: Mat = [0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000];
+pub const IDENT: Mat = [
+    0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000,
+];
 
 /// `a * b` (column-vector convention: applies `b` first), 64-bit accumulate then >>12.
 pub fn mat_mul(a: &Mat, b: &Mat) -> Mat {
@@ -232,7 +234,11 @@ fn up6(c: i32) -> i32 {
 
 #[inline]
 fn rgb5(c: u32) -> [i32; 3] {
-    [(c & 31) as i32, ((c >> 5) & 31) as i32, ((c >> 10) & 31) as i32]
+    [
+        (c & 31) as i32,
+        ((c >> 5) & 31) as i32,
+        ((c >> 10) & 31) as i32,
+    ]
 }
 
 fn load_4x4(p: &[u32]) -> Mat {
@@ -361,16 +367,23 @@ impl Gpu3d {
         let (x, y, z) = (sext10(p), sext10(p >> 10), sext10(p >> 20));
         let m = &self.vecm;
         let t = |a: usize| -> i32 {
-            (((x as i64 * m[a] as i64 + y as i64 * m[a + 4] as i64 + z as i64 * m[a + 8] as i64) >> 12) as i32).clamp(-512, 511)
+            (((x as i64 * m[a] as i64 + y as i64 * m[a + 4] as i64 + z as i64 * m[a + 8] as i64)
+                >> 12) as i32)
+                .clamp(-512, 511)
         };
         self.light_vec[idx] = [t(0), t(1), t(2)];
     }
 
     fn exec_normal(&mut self, p: u32) {
-        let n = [sext10(p) as i64, sext10(p >> 10) as i64, sext10(p >> 20) as i64];
+        let n = [
+            sext10(p) as i64,
+            sext10(p >> 10) as i64,
+            sext10(p >> 20) as i64,
+        ];
         let m = &self.vecm;
         let t = |a: usize| -> i32 {
-            (((n[0] * m[a] as i64 + n[1] * m[a + 4] as i64 + n[2] * m[a + 8] as i64) >> 12) as i32).clamp(-512, 511)
+            (((n[0] * m[a] as i64 + n[1] * m[a + 4] as i64 + n[2] * m[a + 8] as i64) >> 12) as i32)
+                .clamp(-512, 511)
         };
         let nv = [t(0), t(1), t(2)];
         // TexGen mode 2 transforms the untransformed (model-space) normal.
@@ -416,19 +429,28 @@ impl Gpu3d {
         let m = &self.texm;
         match self.teximg >> 30 {
             1 => {
-                let f = |a: usize| -> i32 { ((s * m[a] as i64 + t * m[a + 4] as i64 + m[a + 8] as i64 + m[a + 12] as i64) >> 12) as i32 };
+                let f = |a: usize| -> i32 {
+                    ((s * m[a] as i64 + t * m[a + 4] as i64 + m[a + 8] as i64 + m[a + 12] as i64)
+                        >> 12) as i32
+                };
                 (f(0), f(1))
             }
             2 => {
                 let n = self.normal_t;
                 let f = |a: usize| -> i32 {
-                    ((n[0] as i64 * m[a] as i64 + n[1] as i64 * m[a + 4] as i64 + n[2] as i64 * m[a + 8] as i64) >> 21) as i32
+                    ((n[0] as i64 * m[a] as i64
+                        + n[1] as i64 * m[a + 4] as i64
+                        + n[2] as i64 * m[a + 8] as i64)
+                        >> 21) as i32
                 };
                 (f(0) + self.tex_s, f(1) + self.tex_t)
             }
             3 => {
                 let f = |a: usize| -> i32 {
-                    ((v[0] as i64 * m[a] as i64 + v[1] as i64 * m[a + 4] as i64 + v[2] as i64 * m[a + 8] as i64) >> 24) as i32
+                    ((v[0] as i64 * m[a] as i64
+                        + v[1] as i64 * m[a + 4] as i64
+                        + v[2] as i64 * m[a + 8] as i64)
+                        >> 24) as i32
                 };
                 (f(0) + self.tex_s, f(1) + self.tex_t)
             }
@@ -522,7 +544,12 @@ impl Gpu3d {
             self.geo.drops[3] += 1;
             return;
         }
-        let (x1, y1, x2, y2) = (self.vp[0] as f32, self.vp[1] as f32, self.vp[2] as f32, self.vp[3] as f32);
+        let (x1, y1, x2, y2) = (
+            self.vp[0] as f32,
+            self.vp[1] as f32,
+            self.vp[2] as f32,
+            self.vp[3] as f32,
+        );
         let vw = x2 - x1 + 1.0;
         let vh = y2 - y1 + 1.0;
         let top = 191.0 - y2;
@@ -720,17 +747,37 @@ impl Gpu3d {
                 self.geo.w_buffer = p[0] & 2 != 0;
             }
             0x60 => {
-                self.vp = [p[0] & 0xFF, (p[0] >> 8) & 0xFF, (p[0] >> 16) & 0xFF, (p[0] >> 24) & 0xFF];
+                self.vp = [
+                    p[0] & 0xFF,
+                    (p[0] >> 8) & 0xFF,
+                    (p[0] >> 16) & 0xFF,
+                    (p[0] >> 24) & 0xFF,
+                ];
             }
             0x70 => self.box_test(&p),
             0x71 => {
                 let clip = self.clipmtx();
-                self.pos_result = mat_vec(&clip, [p[0] as i16 as i32, (p[0] >> 16) as i16 as i32, p[1] as i16 as i32, 0x1000]);
+                self.pos_result = mat_vec(
+                    &clip,
+                    [
+                        p[0] as i16 as i32,
+                        (p[0] >> 16) as i16 as i32,
+                        p[1] as i16 as i32,
+                        0x1000,
+                    ],
+                );
             }
             0x72 => {
-                let n = [(sext10(p[0]) << 3) as i64, (sext10(p[0] >> 10) << 3) as i64, (sext10(p[0] >> 20) << 3) as i64];
+                let n = [
+                    (sext10(p[0]) << 3) as i64,
+                    (sext10(p[0] >> 10) << 3) as i64,
+                    (sext10(p[0] >> 20) << 3) as i64,
+                ];
                 let m = &self.vecm;
-                let f = |a: usize| -> i16 { ((n[0] * m[a] as i64 + n[1] * m[a + 4] as i64 + n[2] * m[a + 8] as i64) >> 12) as i16 };
+                let f = |a: usize| -> i16 {
+                    ((n[0] * m[a] as i64 + n[1] * m[a + 4] as i64 + n[2] * m[a + 8] as i64) >> 12)
+                        as i16
+                };
                 self.vec_result = [f(0), f(1), f(2)];
             }
             _ => {}
@@ -753,7 +800,14 @@ impl Gpu3d {
             let cz = z + if i & 4 != 0 { d } else { 0 };
             c[i].p = mat_vec(&clip, [cx, cy, cz, 0x1000]);
         }
-        const FACES: [[usize; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+        const FACES: [[usize; 4]; 6] = [
+            [0, 1, 3, 2],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 3, 7, 5],
+        ];
         let mut vis = false;
         for f in FACES.iter() {
             let q = [c[f[0]], c[f[1]], c[f[2]], c[f[3]]];
@@ -798,9 +852,16 @@ mod tests {
 
     #[test]
     fn clip_near_plane() {
-        let mk = |x: i32, y: i32, z: i32, w: i32| Vtx { p: [x, y, z, w], ..Default::default() };
+        let mk = |x: i32, y: i32, z: i32, w: i32| Vtx {
+            p: [x, y, z, w],
+            ..Default::default()
+        };
         // triangle with one vertex behind the near plane (z < -w)
-        let tri = [mk(0, 0, 0, 0x1000), mk(0x800, 0, 0, 0x1000), mk(0, 0x800, -0x3000, 0x1000)];
+        let tri = [
+            mk(0, 0, 0, 0x1000),
+            mk(0x800, 0, 0, 0x1000),
+            mk(0, 0x800, -0x3000, 0x1000),
+        ];
         assert!(needs_clip(&tri));
         let out = clip_polygon(&tri);
         assert_eq!(out.len(), 4);
@@ -808,10 +869,18 @@ mod tests {
             assert!(v.p[2] + v.p[3] >= -1, "z within near plane: {:?}", v.p);
         }
         // fully outside -> empty
-        let off = [mk(0x5000, 0, 0, 0x1000), mk(0x6000, 0, 0, 0x1000), mk(0x5000, 0x800, 0, 0x1000)];
+        let off = [
+            mk(0x5000, 0, 0, 0x1000),
+            mk(0x6000, 0, 0, 0x1000),
+            mk(0x5000, 0x800, 0, 0x1000),
+        ];
         assert!(clip_polygon(&off).is_empty());
         // fully inside -> no clip
-        let inside = [mk(0, 0, 0, 0x1000), mk(0x800, 0, 0, 0x1000), mk(0, 0x800, 0, 0x1000)];
+        let inside = [
+            mk(0, 0, 0, 0x1000),
+            mk(0x800, 0, 0, 0x1000),
+            mk(0, 0x800, 0, 0x1000),
+        ];
         assert!(!needs_clip(&inside));
     }
 }

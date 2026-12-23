@@ -30,7 +30,10 @@ impl SaveType {
         }
     }
     pub fn is_flash(self) -> bool {
-        matches!(self, SaveType::Flash256K | SaveType::Flash512K | SaveType::Flash1M)
+        matches!(
+            self,
+            SaveType::Flash256K | SaveType::Flash512K | SaveType::Flash1M
+        )
     }
     /// Pick a type that matches the length of an existing save file.
     pub fn from_len(len: usize) -> SaveType {
@@ -74,7 +77,16 @@ impl SaveChip {
             let n = s.len().min(data.len());
             data[..n].copy_from_slice(&s[..n]);
         }
-        SaveChip { ty, data, dirty: false, wel: false, in_frame: false, cmd: 0, step: 0, addr: 0 }
+        SaveChip {
+            ty,
+            data,
+            dirty: false,
+            wel: false,
+            in_frame: false,
+            cmd: 0,
+            step: 0,
+            addr: 0,
+        }
     }
 
     fn addr_bytes(&self) -> u32 {
@@ -120,14 +132,22 @@ impl SaveChip {
         match cmd {
             0x05 => {
                 let wel = (self.wel as u8) << 1;
-                return if self.ty == SaveType::Eeprom512 { wel | 0xF0 } else { wel };
+                return if self.ty == SaveType::Eeprom512 {
+                    wel | 0xF0
+                } else {
+                    wel
+                };
             }
             0x9F if !eeprom => {
-                let id = [0x20, 0x40, match self.ty {
-                    SaveType::Flash256K => 0x12,
-                    SaveType::Flash512K => 0x13,
-                    _ => 0x14,
-                }];
+                let id = [
+                    0x20,
+                    0x40,
+                    match self.ty {
+                        SaveType::Flash256K => 0x12,
+                        SaveType::Flash512K => 0x13,
+                        _ => 0x14,
+                    },
+                ];
                 let i = self.step as usize;
                 self.step += 1;
                 return id.get(i).copied().unwrap_or(0);
@@ -231,7 +251,18 @@ impl Cart {
     pub fn new(rom: Vec<u8>, save: SaveChip) -> Self {
         let mb = (rom.len() >> 20).max(1) as u32;
         let chip_id = 0x0000_00C2 | (((mb - 1) & 0x7F) << 8);
-        Cart { trace: false, rom, auxspicnt: 0, auxspidata: 0, romctrl: 0x2000_0000, romcmd: [0; 8], chip_id, buf: Vec::new(), pos: 0, save }
+        Cart {
+            trace: false,
+            rom,
+            auxspicnt: 0,
+            auxspidata: 0,
+            romctrl: 0x2000_0000,
+            romcmd: [0; 8],
+            chip_id,
+            buf: Vec::new(),
+            pos: 0,
+            save,
+        }
     }
 
     pub fn words_left(&self) -> usize {
@@ -255,7 +286,10 @@ impl Cart {
             return CartEffect::default();
         }
         self.auxspidata = self.save.transfer(v, cnt & 0x40 != 0);
-        CartEffect { irq: cnt & 0x4000 != 0, dma: false }
+        CartEffect {
+            irq: cnt & 0x4000 != 0,
+            dma: false,
+        }
     }
 
     pub fn write_romctrl(&mut self, v: u32, mask: u32) -> CartEffect {
@@ -314,17 +348,24 @@ impl Cart {
             }
             0x00 => {
                 for i in 0..len {
-                    self.buf.push(self.rom.get(i & 0xFFF).copied().unwrap_or(0xFF));
+                    self.buf
+                        .push(self.rom.get(i & 0xFFF).copied().unwrap_or(0xFF));
                 }
             }
             _ => self.buf.resize(len, 0xFF),
         }
         if len == 0 {
             self.romctrl &= !(1 << 31);
-            return CartEffect { irq: self.auxspicnt & 0x4000 != 0, dma: false };
+            return CartEffect {
+                irq: self.auxspicnt & 0x4000 != 0,
+                dma: false,
+            };
         }
         self.romctrl |= 1 << 23;
-        CartEffect { irq: false, dma: true }
+        CartEffect {
+            irq: false,
+            dma: true,
+        }
     }
 
     pub fn read_data(&mut self) -> (u32, CartEffect) {
@@ -382,7 +423,10 @@ mod tests {
         w.extend_from_slice(&[1, 2, 3, 4]);
         xfer(&mut c, &w, 0);
         // page is 32 bytes: 0x1E,0x1F then wrap to 0x00,0x01
-        assert_eq!((c.data[0x1E], c.data[0x1F], c.data[0], c.data[1]), (1, 2, 3, 4));
+        assert_eq!(
+            (c.data[0x1E], c.data[0x1F], c.data[0], c.data[1]),
+            (1, 2, 3, 4)
+        );
         assert_eq!(xfer(&mut c, &[0x05], 1), vec![0x00]); // WEL cleared after write
     }
 
@@ -392,7 +436,10 @@ mod tests {
         assert_eq!(xfer(&mut c, &[0x9F], 3), vec![0x20, 0x40, 0x13]);
         xfer(&mut c, &[0x06], 0);
         xfer(&mut c, &[0x0A, 0x01, 0x00, 0x00, 0x12, 0x34], 0);
-        assert_eq!(xfer(&mut c, &[0x03, 0x01, 0x00, 0x00], 3), vec![0x12, 0x34, 0xFF]);
+        assert_eq!(
+            xfer(&mut c, &[0x03, 0x01, 0x00, 0x00], 3),
+            vec![0x12, 0x34, 0xFF]
+        );
         // PP can only clear bits
         xfer(&mut c, &[0x06], 0);
         xfer(&mut c, &[0x02, 0x01, 0x00, 0x00, 0x0F], 0);

@@ -9,7 +9,8 @@ pub struct BootInfo {
 }
 
 fn rd32(b: &[u8], o: usize) -> u32 {
-    b.get(o..o + 4).map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4)
+        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 impl Bus {
@@ -27,8 +28,18 @@ impl Bus {
     /// Copy binaries + header, synthesize BIOS/firmware-provided memory, configure TCMs.
     pub fn direct_boot(&mut self) -> BootInfo {
         let rom = std::mem::take(&mut self.cart.rom);
-        let (a9_off, a9_entry, a9_ram, a9_size) = (rd32(&rom, 0x20), rd32(&rom, 0x24), rd32(&rom, 0x28), rd32(&rom, 0x2C));
-        let (a7_off, a7_entry, a7_ram, a7_size) = (rd32(&rom, 0x30), rd32(&rom, 0x34), rd32(&rom, 0x38), rd32(&rom, 0x3C));
+        let (a9_off, a9_entry, a9_ram, a9_size) = (
+            rd32(&rom, 0x20),
+            rd32(&rom, 0x24),
+            rd32(&rom, 0x28),
+            rd32(&rom, 0x2C),
+        );
+        let (a7_off, a7_entry, a7_ram, a7_size) = (
+            rd32(&rom, 0x30),
+            rd32(&rom, 0x34),
+            rd32(&rom, 0x38),
+            rd32(&rom, 0x3C),
+        );
         let slice = |off: u32, size: u32| -> &[u8] {
             let s = (off as usize).min(rom.len());
             let e = (off as usize + size as usize).min(rom.len());
@@ -64,7 +75,10 @@ impl Bus {
         self.postflg = [1, 1];
         self.set_itcm(true, 0x0200_0000);
         self.set_dtcm(true, 0x0080_0000, 0x4000);
-        BootInfo { arm9_entry: a9_entry, arm7_entry: a7_entry }
+        BootInfo {
+            arm9_entry: a9_entry,
+            arm7_entry: a7_entry,
+        }
     }
 }
 

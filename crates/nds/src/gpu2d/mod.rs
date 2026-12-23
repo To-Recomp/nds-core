@@ -138,7 +138,10 @@ impl Gpu2d {
     pub fn new(is_b: bool) -> Self {
         Gpu2d {
             is_b,
-            regs: Regs { b: [0; REG_LEN], ref_pt: [0; 4] },
+            regs: Regs {
+                b: [0; REG_LEN],
+                ref_pt: [0; 4],
+            },
             ln: Box::new(Lines {
                 bg: [[0; 256]; 4],
                 bg_valid: [false; 4],
@@ -254,7 +257,9 @@ impl Gpu2d {
         }
 
         if cap {
-            Self::capture(regs, ln, line, env, capcnt, cap_w, cap_h, mode, forced, have_fifo);
+            Self::capture(
+                regs, ln, line, env, capcnt, cap_w, cap_h, mode, forced, have_fifo,
+            );
         }
 
         // Master brightness.
@@ -309,7 +314,11 @@ impl Gpu2d {
         let src_sel = (capcnt >> 29) & 3;
         let a_3d = capcnt & (1 << 24) != 0;
         let b_fifo = capcnt & (1 << 25) != 0;
-        let roff = if mode == 2 { 0 } else { ((capcnt >> 26) & 3) * 0x8000 };
+        let roff = if mode == 2 {
+            0
+        } else {
+            ((capcnt >> 26) & 3) * 0x8000
+        };
         let rbank = (dc >> 18) & 3;
 
         let mut b = [0u16; 256];
@@ -338,7 +347,8 @@ impl Gpu2d {
                 match env.layer3d {
                     Some(l) if !forced && l[x] >> 24 != 0 => {
                         let p = l[x];
-                        (((p >> 19) & 31) | ((p >> 11) & 31) << 5 | ((p >> 3) & 31) << 10) as u16 | 0x8000
+                        (((p >> 19) & 31) | ((p >> 11) & 31) << 5 | ((p >> 3) & 31) << 10) as u16
+                            | 0x8000
                     }
                     _ => 0,
                 }
@@ -352,7 +362,8 @@ impl Gpu2d {
                     let ea = if a & 0x8000 != 0 { eva } else { 0 };
                     let eb = if b[x] & 0x8000 != 0 { evb } else { 0 };
                     let ch = |s: u32| {
-                        ((((a as u32 >> s) & 31) * ea + ((b[x] as u32 >> s) & 31) * eb) >> 4).min(31)
+                        ((((a as u32 >> s) & 31) * ea + ((b[x] as u32 >> s) & 31) * eb) >> 4)
+                            .min(31)
                     };
                     let alpha = (ea > 0 && a & 0x8000 != 0) || (eb > 0 && b[x] & 0x8000 != 0);
                     (ch(0) | ch(5) << 5 | ch(10) << 10) as u16 | if alpha { 0x8000 } else { 0 }
@@ -479,7 +490,11 @@ impl Gpu2d {
                 let v = regs.r16(0x44 + w * 2);
                 let (y1, y2) = ((v >> 8) & 255, v & 255);
                 let y2 = if y2 > 192 { 256 } else { y2 };
-                vin[w] = if y1 <= y2 { line >= y1 && line < y2 } else { line >= y1 || line < y2 };
+                vin[w] = if y1 <= y2 {
+                    line >= y1 && line < y2
+                } else {
+                    line >= y1 || line < y2
+                };
                 hr[w] = ((h >> 8) & 255, h & 255);
             }
             let in_h = |w: usize, x: u32| {
@@ -562,7 +577,10 @@ impl Gpu2d {
                 } else if tid == 0 && tpix & F_3D_BLEND != 0 {
                     let a = (tpix >> 16) & 31;
                     let ch = |s: u32| {
-                        ((((tcol as u32 >> s) & 31) * (a + 1) + ((scol as u32 >> s) & 31) * (31 - a)) >> 5).min(31)
+                        ((((tcol as u32 >> s) & 31) * (a + 1)
+                            + ((scol as u32 >> s) & 31) * (31 - a))
+                            >> 5)
+                            .min(31)
                     };
                     res = (ch(0) | ch(5) << 5 | ch(10) << 10) as u16;
                 } else {
@@ -618,8 +636,20 @@ impl Gpu2d {
         let bpp8 = cnt & 0x80 != 0;
         let extpal = bpp8 && dc & (1 << 30) != 0;
         let slot = match id {
-            0 => if cnt & 0x2000 != 0 { 2 } else { 0 },
-            1 => if cnt & 0x2000 != 0 { 3 } else { 1 },
+            0 => {
+                if cnt & 0x2000 != 0 {
+                    2
+                } else {
+                    0
+                }
+            }
+            1 => {
+                if cnt & 0x2000 != 0 {
+                    3
+                } else {
+                    1
+                }
+            }
             2 => 2,
             _ => 3,
         };
@@ -681,7 +711,14 @@ impl Gpu2d {
         }
     }
 
-    fn render_affine(r: &Regs, is_b: bool, env: &Env2d, id: usize, kind: Kind, out: &mut [u32; 256]) {
+    fn render_affine(
+        r: &Regs,
+        is_b: bool,
+        env: &Env2d,
+        id: usize,
+        kind: Kind,
+        out: &mut [u32; 256],
+    ) {
         let dc = r.dispcnt();
         let cnt = r.bgcnt(id);
         let vmask: u32 = if is_b { 0x1FFFF } else { 0x7FFFF };
@@ -734,7 +771,8 @@ impl Gpu2d {
                 Kind::Affine => {
                     let tw = (w >> 3) as u32;
                     let tile = bg8(v, (map_base + (ty >> 3) * tw + (tx >> 3)) & vmask) as u32;
-                    let idx = bg8(v, (char_base + tile * 64 + (ty & 7) * 8 + (tx & 7)) & vmask) as u32;
+                    let idx =
+                        bg8(v, (char_base + tile * 64 + (ty & 7) * 8 + (tx & 7)) & vmask) as u32;
                     if idx == 0 {
                         out[x] = 0;
                         continue;
@@ -823,7 +861,11 @@ impl Gpu2d {
                 continue;
             }
             let mos = a0 & 0x1000 != 0;
-            let ry = if mos && omv > 1 { (ry - (line % omv) as i32).max(0) } else { ry };
+            let ry = if mos && omv > 1 {
+                (ry - (line % omv) as i32).max(0)
+            } else {
+                ry
+            };
             let prio = (a2 >> 10) & 3;
             let (pa, pb, pc, pd) = if rot {
                 let g = ((a1 >> 9) & 31) as usize * 32;
@@ -939,19 +981,37 @@ mod tests {
     }
     impl Tv {
         fn new() -> Self {
-            Tv { bg: vec![0; 0x80000], obj: vec![0; 0x40000], lcdc: vec![0; 0xA4000] }
+            Tv {
+                bg: vec![0; 0x80000],
+                obj: vec![0; 0x40000],
+                lcdc: vec![0; 0xA4000],
+            }
         }
     }
     fn rd(v: &[u8], o: u32) -> u16 {
         let o = o as usize;
-        if o + 1 < v.len() { v[o] as u16 | (v[o + 1] as u16) << 8 } else { 0 }
+        if o + 1 < v.len() {
+            v[o] as u16 | (v[o + 1] as u16) << 8
+        } else {
+            0
+        }
     }
     impl Vram2d for Tv {
-        fn bg16(&self, off: u32) -> u16 { rd(&self.bg, off) }
-        fn obj16(&self, off: u32) -> u16 { rd(&self.obj, off) }
-        fn bg_ext_pal16(&self, _: u32) -> u16 { 0 }
-        fn obj_ext_pal16(&self, _: u32) -> u16 { 0 }
-        fn lcdc16(&self, off: u32) -> u16 { rd(&self.lcdc, off) }
+        fn bg16(&self, off: u32) -> u16 {
+            rd(&self.bg, off)
+        }
+        fn obj16(&self, off: u32) -> u16 {
+            rd(&self.obj, off)
+        }
+        fn bg_ext_pal16(&self, _: u32) -> u16 {
+            0
+        }
+        fn obj_ext_pal16(&self, _: u32) -> u16 {
+            0
+        }
+        fn lcdc16(&self, off: u32) -> u16 {
+            rd(&self.lcdc, off)
+        }
         fn lcdc_write16(&mut self, off: u32, val: u16) {
             let o = off as usize;
             self.lcdc[o] = val as u8;
@@ -966,7 +1026,13 @@ mod tests {
 
     fn run(g: &mut Gpu2d, tv: &mut Tv, pal: &[u8], oam: &[u8], line: u32) -> [u32; 256] {
         let mut f = || 0u32;
-        let mut env = Env2d { vram: tv, pal, oam, layer3d: None, main_ram_fifo: &mut f };
+        let mut env = Env2d {
+            vram: tv,
+            pal,
+            oam,
+            layer3d: None,
+            main_ram_fifo: &mut f,
+        };
         let mut out = [0u32; 256];
         g.render_line(line, &mut env, &mut out);
         out

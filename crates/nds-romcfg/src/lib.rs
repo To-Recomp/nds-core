@@ -48,8 +48,12 @@ pub fn rom_path(root: &Path) -> Result<PathBuf, String> {
         return Ok(PathBuf::from(p));
     }
     let cfg = root.join("config/local.toml");
-    let text = std::fs::read_to_string(&cfg)
-        .map_err(|e| format!("{}: {e} (copy config/local.example.toml to config/local.toml)", cfg.display()))?;
+    let text = std::fs::read_to_string(&cfg).map_err(|e| {
+        format!(
+            "{}: {e} (copy config/local.example.toml to config/local.toml)",
+            cfg.display()
+        )
+    })?;
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("rom"))
         .filter_map(|r| r.trim_start().strip_prefix('='))
@@ -71,7 +75,13 @@ pub fn accepted(root: &Path) -> Result<Vec<(String, Variant)>, String> {
         let w: Vec<&str> = line.split_whitespace().collect();
         let variant = match w.get(2) {
             None => Variant::Original,
-            Some(s) => Variant::parse(s).ok_or_else(|| format!("{}:{}: unknown variant `{s}` (original, dpad)", file.display(), n + 1))?,
+            Some(s) => Variant::parse(s).ok_or_else(|| {
+                format!(
+                    "{}:{}: unknown variant `{s}` (original, dpad)",
+                    file.display(),
+                    n + 1
+                )
+            })?,
         };
         v.push((w[0].to_lowercase(), variant));
     }
@@ -85,13 +95,28 @@ pub fn accepted(root: &Path) -> Result<Vec<(String, Variant)>, String> {
 pub fn load(root: &Path) -> Result<Rom, String> {
     let path = rom_path(root)?;
     let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let sha1: String = Sha1::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    let sha1: String = Sha1::digest(&data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let list = accepted(root)?;
     match list.iter().find(|(h, _)| *h == sha1) {
-        Some(&(_, variant)) => Ok(Rom { path, data, sha1, variant }),
+        Some(&(_, variant)) => Ok(Rom {
+            path,
+            data,
+            sha1,
+            variant,
+        }),
         None => {
-            let known: Vec<String> = list.iter().map(|(h, v)| format!("{h} ({})", v.name())).collect();
-            Err(format!("{}: SHA-1 {sha1} is not accepted; config/rom.sha1 lists: {}", path.display(), known.join(", ")))
+            let known: Vec<String> = list
+                .iter()
+                .map(|(h, v)| format!("{h} ({})", v.name()))
+                .collect();
+            Err(format!(
+                "{}: SHA-1 {sha1} is not accepted; config/rom.sha1 lists: {}",
+                path.display(),
+                known.join(", ")
+            ))
         }
     }
 }
@@ -112,13 +137,25 @@ mod tests {
         std::fs::write(d.join("rom.nds"), b"hello").unwrap();
         // sha1("hello")
         let h = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d";
-        std::fs::write(d.join("config/local.toml"), format!("rom = \"{}\"\n", d.join("rom.nds").display())).unwrap();
-        std::fs::write(d.join("config/rom.sha1"), format!("# c\n{} AZEE\n{h}  AZEE dpad\n", "0".repeat(40))).unwrap();
+        std::fs::write(
+            d.join("config/local.toml"),
+            format!("rom = \"{}\"\n", d.join("rom.nds").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("config/rom.sha1"),
+            format!("# c\n{} AZEE\n{h}  AZEE dpad\n", "0".repeat(40)),
+        )
+        .unwrap();
         let r = load(&d).unwrap();
         assert_eq!(r.variant, Variant::Dpad);
         std::fs::write(d.join("config/rom.sha1"), format!("{h} AZEE\n")).unwrap();
         assert_eq!(load(&d).unwrap().variant, Variant::Original);
-        std::fs::write(d.join("config/rom.sha1"), format!("{} AZEE dpad\n", "1".repeat(40))).unwrap();
+        std::fs::write(
+            d.join("config/rom.sha1"),
+            format!("{} AZEE dpad\n", "1".repeat(40)),
+        )
+        .unwrap();
         assert!(load(&d).unwrap_err().contains("not accepted"));
         std::fs::write(d.join("config/rom.sha1"), format!("{h} AZEE bogus\n")).unwrap();
         assert!(load(&d).unwrap_err().contains("unknown variant"));

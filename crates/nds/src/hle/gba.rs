@@ -12,7 +12,8 @@ const IO: u32 = 0x0400_0000;
 /// BIOS sine table: 256 entries per full turn, 0x4000 = 1.0. Quarter wave computed, rest mirrored so the
 /// table is exactly symmetric and hits 0 / ±0x4000 at the quadrant boundaries.
 fn bios_sin(index: u8) -> i32 {
-    let quarter = |i: u32| (16384.0 * (std::f64::consts::TAU * i as f64 / 256.0).sin()).round() as i32;
+    let quarter =
+        |i: u32| (16384.0 * (std::f64::consts::TAU * i as f64 / 256.0).sin()).round() as i32;
     let i = index as u32;
     match i {
         0..=64 => quarter(i),
@@ -145,14 +146,22 @@ impl Cpu {
             let (src, dst) = (src & !3, dst & !3);
             let fv = if fill { m.read32(id, src) } else { 0 };
             for i in 0..len {
-                let v = if fill { fv } else { m.read32(id, src.wrapping_add(i * 4)) };
+                let v = if fill {
+                    fv
+                } else {
+                    m.read32(id, src.wrapping_add(i * 4))
+                };
                 m.write32(id, dst.wrapping_add(i * 4), v);
             }
         } else {
             let (src, dst) = (src & !1, dst & !1);
             let fv = if fill { m.read16(id, src) } else { 0 };
             for i in 0..len {
-                let v = if fill { fv } else { m.read16(id, src.wrapping_add(i * 2)) };
+                let v = if fill {
+                    fv
+                } else {
+                    m.read16(id, src.wrapping_add(i * 2))
+                };
                 m.write16(id, dst.wrapping_add(i * 2), v);
             }
         }
@@ -166,7 +175,11 @@ impl Cpu {
         let fill = ctl & (1 << 24) != 0;
         let fv = if fill { m.read32(id, src) } else { 0 };
         for i in 0..len {
-            let v = if fill { fv } else { m.read32(id, src.wrapping_add(i * 4)) };
+            let v = if fill {
+                fv
+            } else {
+                m.read32(id, src.wrapping_add(i * 4))
+            };
             m.write32(id, dst.wrapping_add(i * 4), v);
         }
         m.add_cycles(len * 2 + 20);
@@ -211,9 +224,18 @@ impl Cpu {
             let sx = m.read16(id, src) as i16 as i32;
             let sy = m.read16(id, src.wrapping_add(2)) as i16 as i32;
             let (s, c) = sin_cos(m.read16(id, src.wrapping_add(4)) as u32);
-            let vals = [(sx * c) >> 14, -((sx * s) >> 14), (sy * s) >> 14, (sy * c) >> 14];
+            let vals = [
+                (sx * c) >> 14,
+                -((sx * s) >> 14),
+                (sy * s) >> 14,
+                (sy * c) >> 14,
+            ];
             for (k, v) in vals.into_iter().enumerate() {
-                m.write16(id, dst.wrapping_add(stride.wrapping_mul(k as u32)), v as u16);
+                m.write16(
+                    id,
+                    dst.wrapping_add(stride.wrapping_mul(k as u32)),
+                    v as u16,
+                );
             }
             src = src.wrapping_add(8);
             dst = dst.wrapping_add(stride.wrapping_mul(4));
@@ -275,7 +297,9 @@ impl Cpu {
             m.write16(id, IO + 0x26, 0x100);
             m.write16(id, IO + 0x30, 0x100);
             m.write16(id, IO + 0x36, 0x100);
-            for off in [0x22, 0x24, 0x28, 0x2A, 0x2C, 0x2E, 0x32, 0x34, 0x38, 0x3A, 0x3C, 0x3E] {
+            for off in [
+                0x22, 0x24, 0x28, 0x2A, 0x2C, 0x2E, 0x32, 0x34, 0x38, 0x3A, 0x3C, 0x3E,
+            ] {
                 m.write16(id, IO + off, 0);
             }
             zero(m, 0x40, 0x56);
@@ -290,7 +314,11 @@ impl Cpu {
 
     fn gba_soft_reset<M: Mem>(&mut self, m: &mut M) {
         let id = self.id;
-        let ret = if m.read8(id, 0x0300_7FFA) == 0 { 0x0800_0000 } else { 0x0200_0000 };
+        let ret = if m.read8(id, 0x0300_7FFA) == 0 {
+            0x0800_0000
+        } else {
+            0x0200_0000
+        };
         self.clear_mem(m, 0x0300_7E00, 0x200);
         for mode in [MODE_SVC, MODE_IRQ, MODE_SYS] {
             self.set_mode(mode);

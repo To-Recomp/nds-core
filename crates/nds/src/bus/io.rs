@@ -51,10 +51,16 @@ impl Bus {
                     return self.gpu2d_a.as_ref().map_or(0, |g| g.read_reg(reg, sz));
                 }
                 0x1000..=0x106F => {
-                    return self.gpu2d_b.as_ref().map_or(0, |g| g.read_reg(reg - 0x1000, sz));
+                    return self
+                        .gpu2d_b
+                        .as_ref()
+                        .map_or(0, |g| g.read_reg(reg - 0x1000, sz));
                 }
                 0x060..=0x063 | 0x320..=0x3FF | 0x600..=0x6FF => {
-                    return self.gpu3d.as_mut().map_or(0, |g| g.read_reg(0x0400_0000 | reg, sz));
+                    return self
+                        .gpu3d
+                        .as_mut()
+                        .map_or(0, |g| g.read_reg(0x0400_0000 | reg, sz));
                 }
                 _ => {}
             }
@@ -124,7 +130,12 @@ impl Bus {
             return;
         }
         let (shift, m) = lane(sz, addr);
-        self.reg_write(cpu, reg & !3, v.wrapping_shl(shift) & (m << shift), m << shift);
+        self.reg_write(
+            cpu,
+            reg & !3,
+            v.wrapping_shl(shift) & (m << shift),
+            m << shift,
+        );
     }
 
     fn disp_fifo_write(&mut self, _v: u32) {
@@ -181,8 +192,18 @@ impl Bus {
             0x184 => self.ipcfifocnt_read(cpu),
             0x1A0 => self.cart.auxspicnt as u32 | (self.cart.auxspidata as u32) << 16,
             0x1A4 => self.cart.romctrl,
-            0x1A8 => u32::from_le_bytes([self.cart.romcmd[0], self.cart.romcmd[1], self.cart.romcmd[2], self.cart.romcmd[3]]),
-            0x1AC => u32::from_le_bytes([self.cart.romcmd[4], self.cart.romcmd[5], self.cart.romcmd[6], self.cart.romcmd[7]]),
+            0x1A8 => u32::from_le_bytes([
+                self.cart.romcmd[0],
+                self.cart.romcmd[1],
+                self.cart.romcmd[2],
+                self.cart.romcmd[3],
+            ]),
+            0x1AC => u32::from_le_bytes([
+                self.cart.romcmd[4],
+                self.cart.romcmd[5],
+                self.cart.romcmd[6],
+                self.cart.romcmd[7],
+            ]),
             0x1C0 => {
                 if cpu == 1 {
                     self.spi.cnt as u32 | (self.spi.data as u32) << 16
@@ -196,14 +217,24 @@ impl Bus {
             0x214 => self.iflag[cpu],
             0x240 => {
                 if cpu == 0 {
-                    u32::from_le_bytes([self.vram.cnt[0], self.vram.cnt[1], self.vram.cnt[2], self.vram.cnt[3]])
+                    u32::from_le_bytes([
+                        self.vram.cnt[0],
+                        self.vram.cnt[1],
+                        self.vram.cnt[2],
+                        self.vram.cnt[3],
+                    ])
                 } else {
                     self.vram.vramstat() as u32 | ((self.wramcnt as u32) << 8)
                 }
             }
             0x244 => {
                 if cpu == 0 {
-                    u32::from_le_bytes([self.vram.cnt[4], self.vram.cnt[5], self.vram.cnt[6], self.wramcnt])
+                    u32::from_le_bytes([
+                        self.vram.cnt[4],
+                        self.vram.cnt[5],
+                        self.vram.cnt[6],
+                        self.wramcnt,
+                    ])
                 } else {
                     0
                 }
@@ -328,12 +359,8 @@ impl Bus {
                 }
             }
             0x208 => self.ime[cpu] = merge(self.ime[cpu]) & 1,
-            0x210 => {
-                self.ie[cpu] = merge(self.ie[cpu])
-            }
-            0x214 => {
-                self.iflag[cpu] &= !(v & mask)
-            }
+            0x210 => self.ie[cpu] = merge(self.ie[cpu]),
+            0x214 => self.iflag[cpu] &= !(v & mask),
             0x240 => {
                 if cpu == 0 {
                     for i in 0..4 {
@@ -452,7 +479,9 @@ impl Bus {
     ///   and choice boxes, save prompts are OBJ overlays on top of a still-enabled 3D layer, while
     ///   the gameplay HUD (hearts, Menu button, item slots) is a small fraction of it.
     pub fn touch_screen_is_3d(&self) -> bool {
-        self.touch3d_raw && self.touch3d_age >= TOUCH_STABLE_FRAMES && self.touch_obj_cover_px() < TOUCH_OVERLAY_PX
+        self.touch3d_raw
+            && self.touch3d_age >= TOUCH_STABLE_FRAMES
+            && self.touch_obj_cover_px() < TOUCH_OVERLAY_PX
     }
 
     /// The touch screen shows the 3D world under a medium-sized sprite overlay: an area / room-name banner (coverage between
@@ -460,13 +489,16 @@ impl Bus {
     /// world again unless the screen has widgets of its own (see `PadInput::banner`).
     pub fn touch_screen_is_banner(&self) -> bool {
         let px = self.touch_obj_cover_px();
-        self.touch3d_raw && self.touch3d_age >= TOUCH_STABLE_FRAMES && (TOUCH_OVERLAY_PX..TOUCH_DIALOGUE_PX).contains(&px)
+        self.touch3d_raw
+            && self.touch3d_age >= TOUCH_STABLE_FRAMES
+            && (TOUCH_OVERLAY_PX..TOUCH_DIALOGUE_PX).contains(&px)
     }
 
     /// Called at each vblank: samples whether engine A shows its 3D layer on the touch screen and
     /// for how many vblanks that value has not changed.
     pub(crate) fn sample_touch_context(&mut self) {
-        let raw = self.powcnt1 & 0x8000 == 0 && self.gpu2d_a.as_ref().is_some_and(|g| g.bg0_is_3d());
+        let raw =
+            self.powcnt1 & 0x8000 == 0 && self.gpu2d_a.as_ref().is_some_and(|g| g.bg0_is_3d());
         if raw != self.touch3d_raw {
             self.touch3d_raw = raw;
             self.touch3d_age = 0;
@@ -488,7 +520,11 @@ impl Bus {
             }
             let mask = k & 0x3FF;
             let pressed = self.keys & 0x3FF;
-            let hit = if k & 0x8000 != 0 { mask != 0 && pressed & mask == mask } else { pressed & mask != 0 };
+            let hit = if k & 0x8000 != 0 {
+                mask != 0 && pressed & mask == mask
+            } else {
+                pressed & mask != 0
+            };
             if hit {
                 self.raise_irq(c, 12);
             }
@@ -506,7 +542,10 @@ impl Bus {
             }
         };
         match r {
-            0x280 => self.divcnt = (self.divcnt & !(mask as u16) | (v as u16 & mask as u16)) & 3 | (self.divcnt & 0xC000),
+            0x280 => {
+                self.divcnt = (self.divcnt & !(mask as u16) | (v as u16 & mask as u16)) & 3
+                    | (self.divcnt & 0xC000)
+            }
             0x290 => self.div_numer = m64(self.div_numer, false),
             0x294 => self.div_numer = m64(self.div_numer, true),
             0x298 => self.div_denom = m64(self.div_denom, false),
@@ -526,7 +565,11 @@ impl Bus {
         if d == 0 {
             self.divcnt |= 0x4000;
             self.div_result = if mode == 0 {
-                if n < 0 { 0xFFFF_FFFF_0000_0001 } else { 0x0000_0000_FFFF_FFFF }
+                if n < 0 {
+                    0xFFFF_FFFF_0000_0001
+                } else {
+                    0x0000_0000_FFFF_FFFF
+                }
             } else if n < 0 {
                 1
             } else {
@@ -549,10 +592,17 @@ impl Bus {
         match r {
             0x2B0 => self.sqrtcnt = (self.sqrtcnt & !(mask as u16) | (v as u16 & mask as u16)) & 1,
             0x2B8 => self.sqrt_param = (self.sqrt_param & !(mask as u64)) | ((v & mask) as u64),
-            0x2BC => self.sqrt_param = (self.sqrt_param & !((mask as u64) << 32)) | (((v & mask) as u64) << 32),
+            0x2BC => {
+                self.sqrt_param =
+                    (self.sqrt_param & !((mask as u64) << 32)) | (((v & mask) as u64) << 32)
+            }
             _ => return,
         }
-        let p = if self.sqrtcnt & 1 != 0 { self.sqrt_param } else { self.sqrt_param & 0xFFFF_FFFF };
+        let p = if self.sqrtcnt & 1 != 0 {
+            self.sqrt_param
+        } else {
+            self.sqrt_param & 0xFFFF_FFFF
+        };
         self.sqrt_result = isqrt(p);
     }
 
@@ -646,7 +696,9 @@ impl Bus {
     // ---- IPC --------------------------------------------------------------------------------------------
 
     fn ipcsync_read(&self, c: usize) -> u32 {
-        (self.ipc_out[1 - c] & 0xF) as u32 | (self.ipc_out[c] as u32 & 0xF) << 8 | (self.ipc_sync_irq[c] as u32) << 14
+        (self.ipc_out[1 - c] & 0xF) as u32
+            | (self.ipc_out[c] as u32 & 0xF) << 8
+            | (self.ipc_sync_irq[c] as u32) << 14
     }
 
     fn ipcsync_write(&mut self, c: usize, v: u32, mask: u32) {
@@ -712,7 +764,10 @@ impl Bus {
 
     fn ipc_recv(&mut self, c: usize) -> u32 {
         if self.ipc_cnt[c] & 0x8000 == 0 {
-            return self.fifo[1 - c].front().copied().unwrap_or(self.ipc_last[c]);
+            return self.fifo[1 - c]
+                .front()
+                .copied()
+                .unwrap_or(self.ipc_last[c]);
         }
         match self.fifo[1 - c].pop_front() {
             None => {
@@ -771,11 +826,19 @@ impl Bus {
         let merge = |old: u32| (old & !mask) | (v & mask);
         match (r - 0xB0) % 12 {
             0 => {
-                let m = if cpu == 1 && ch == 0 { 0x07FF_FFFF } else { 0x0FFF_FFFF };
+                let m = if cpu == 1 && ch == 0 {
+                    0x07FF_FFFF
+                } else {
+                    0x0FFF_FFFF
+                };
                 self.dma[cpu][ch].sad = merge(self.dma[cpu][ch].sad) & m;
             }
             4 => {
-                let m = if cpu == 1 && ch != 3 { 0x07FF_FFFF } else { 0x0FFF_FFFF };
+                let m = if cpu == 1 && ch != 3 {
+                    0x07FF_FFFF
+                } else {
+                    0x0FFF_FFFF
+                };
                 self.dma[cpu][ch].dad = merge(self.dma[cpu][ch].dad) & m;
             }
             _ => {
@@ -926,7 +989,12 @@ pub fn obj_cover_px(oam: &[u8]) -> u32 {
         let y = a0 & 255;
         let x = ((a1 & 0x1FF) << 23) >> 23;
         // Y wraps at 256: a box starting below the screen can still enter from the top.
-        let vis_h = (h.min(192 - y.min(192))).max(0) + if y + h > 256 { (y + h - 256).min(192) } else { 0 };
+        let vis_h = (h.min(192 - y.min(192))).max(0)
+            + if y + h > 256 {
+                (y + h - 256).min(192)
+            } else {
+                0
+            };
         let vis_w = (x + w).min(256) - x.max(0);
         if vis_w > 0 && vis_h > 0 {
             total += (vis_w * vis_h) as u32;

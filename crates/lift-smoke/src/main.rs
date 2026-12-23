@@ -24,7 +24,10 @@ impl nds::CodeProvider for CountingProvider {
             c.hits[i].set(c.hits[i].get() + 1)
         } else {
             c.misses[i].set(c.misses[i].get() + 1);
-            *c.miss_pages.borrow_mut().entry((i, pc, page_hash)).or_default() += 1;
+            *c.miss_pages
+                .borrow_mut()
+                .entry((i, pc, page_hash))
+                .or_default() += 1;
         }
         r
     }
@@ -73,7 +76,14 @@ struct Run {
     dev_per_frame: f64,
 }
 
-fn run(rom: &[u8], frames: u64, script: &Option<String>, lifted: bool, count: bool, dump: &Option<String>) -> Run {
+fn run(
+    rom: &[u8],
+    frames: u64,
+    script: &Option<String>,
+    lifted: bool,
+    count: bool,
+    dump: &Option<String>,
+) -> Run {
     let mut nds = nds::Nds::new(rom.to_vec(), None);
     let counting = std::rc::Rc::new(Counting::default());
     let prof_on = lifted && std::env::var_os("LIFT_SMOKE_PROF").is_some();
@@ -81,11 +91,16 @@ fn run(rom: &[u8], frames: u64, script: &Option<String>, lifted: bool, count: bo
     if prof_on {
         nds.set_code_provider(Box::new(ProfProvider(generated::Lifted::default())));
     } else if lifted && count {
-        nds.set_code_provider(Box::new(CountingProvider(counting.clone(), generated::Lifted::default())));
+        nds.set_code_provider(Box::new(CountingProvider(
+            counting.clone(),
+            generated::Lifted::default(),
+        )));
     } else if lifted {
         nds.set_code_provider(Box::new(generated::Lifted::default()));
     }
-    let mut script = script.as_ref().map(|t| Script::parse(t).expect("script parse"));
+    let mut script = script
+        .as_ref()
+        .map(|t| Script::parse(t).expect("script parse"));
     let mut audio_hash = FNV_INIT;
     let mut abuf = Vec::new();
     let t0 = Instant::now();
@@ -104,24 +119,50 @@ fn run(rom: &[u8], frames: u64, script: &Option<String>, lifted: bool, count: bo
     let secs = t0.elapsed().as_secs_f64();
     if prof_on {
         let tot = (prof::tsc() - tsc0) as f64;
-        let (f, b, n) = (prof::FIND.with(|x| x.get()) as f64, prof::BODY.with(|x| x.get()) as f64, prof::NBLK.with(|x| x.get()));
+        let (f, b, n) = (
+            prof::FIND.with(|x| x.get()) as f64,
+            prof::BODY.with(|x| x.get()) as f64,
+            prof::NBLK.with(|x| x.get()),
+        );
         println!("  prof: lookups {:.1}% of run, block bodies {:.1}% ({} blocks, {:.0} tsc/block body); rest = interpreter, devices, dispatch", f / tot * 100.0, b / tot * 100.0, n, b / n.max(1) as f64);
     }
     if lifted && count {
         let g = |c: &[std::cell::Cell<u64>; 2], i: usize| c[i].get();
         println!(
             "  provider lookups: arm9 {} hit / {} miss, arm7 {} hit / {} miss",
-            g(&counting.hits, 0), g(&counting.misses, 0), g(&counting.hits, 1), g(&counting.misses, 1)
+            g(&counting.hits, 0),
+            g(&counting.misses, 0),
+            g(&counting.hits, 1),
+            g(&counting.misses, 1)
         );
-        let mut v: Vec<_> = counting.miss_pages.borrow().iter().map(|(k, v)| (*k, *v)).collect();
+        let mut v: Vec<_> = counting
+            .miss_pages
+            .borrow()
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect();
         v.sort_by_key(|x| std::cmp::Reverse(x.1));
         for ((cpu, page, hash), n) in v.iter().take(12) {
-            println!("    miss: arm{} pc {:#010x} hash {:016x}: {} lookups", if *cpu == 0 { 9 } else { 7 }, page, hash, n);
+            println!(
+                "    miss: arm{} pc {:#010x} hash {:016x}: {} lookups",
+                if *cpu == 0 { 9 } else { 7 },
+                page,
+                hash,
+                n
+            );
         }
     }
     if let Some(d) = dump {
         std::fs::create_dir_all(d).unwrap();
-        nds_frontend::headless::write_png(&std::path::Path::new(d).join(if lifted { "recompiled.png" } else { "interpreter.png" }), nds.framebuffer()).unwrap();
+        nds_frontend::headless::write_png(
+            &std::path::Path::new(d).join(if lifted {
+                "recompiled.png"
+            } else {
+                "interpreter.png"
+            }),
+            nds.framebuffer(),
+        )
+        .unwrap();
     }
     let mut fb_hash = FNV_INIT;
     for p in nds.framebuffer() {
@@ -138,7 +179,13 @@ fn run(rom: &[u8], frames: u64, script: &Option<String>, lifted: bool, count: bo
         nds.drain_audio(&mut abuf);
     }
     let dev_per_frame = t1.elapsed().as_secs_f64() / n as f64;
-    Run { secs, fb_hash, audio_hash, cycles, dev_per_frame }
+    Run {
+        secs,
+        fb_hash,
+        audio_hash,
+        cycles,
+        dev_per_frame,
+    }
 }
 
 fn main() {
@@ -147,23 +194,41 @@ fn main() {
     let (mut rom, mut frames, mut script, mut only) = (None, 600u64, None, None::<String>);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--frames" => frames = args.next().and_then(|v| v.parse().ok()).expect("--frames N"),
+            "--frames" => {
+                frames = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .expect("--frames N")
+            }
             "--script" => script = args.next(),
             "--only" => only = args.next(),
             "--dump" => dump = args.next(),
             _ => rom = Some(a),
         }
     }
-    let path = rom.or_else(|| std::env::var("NDS_ROM").ok()).expect("usage: lift-smoke <rom.nds> [--frames N] [--script FILE] [--only interp|lifted]");
+    let path = rom
+        .or_else(|| std::env::var("NDS_ROM").ok())
+        .expect("usage: lift-smoke <rom.nds> [--frames N] [--script FILE] [--only interp|lifted]");
     let data = std::fs::read(&path).expect("read rom");
     let script = script.map(|p| std::fs::read_to_string(&p).expect("script"));
-    println!("generated provider: {} blocks ({})", generated::BLOCKS, lift_smoke::REPORT);
+    println!(
+        "generated provider: {} blocks ({})",
+        generated::BLOCKS,
+        lift_smoke::REPORT
+    );
     let mut results = Vec::new();
     for lifted in [false, true] {
         if only.as_deref() == Some(if lifted { "interp" } else { "lifted" }) {
             continue;
         }
-        let r = run(&data, frames, &script, lifted, std::env::var_os("LIFT_SMOKE_COUNT").is_some(), &dump);
+        let r = run(
+            &data,
+            frames,
+            &script,
+            lifted,
+            std::env::var_os("LIFT_SMOKE_COUNT").is_some(),
+            &dump,
+        );
         println!(
             "{:>11}: {frames} frames in {:.2}s = {:.1} fps  (fb {:016x} audio {:016x} cycles {})",
             if lifted { "recompiled" } else { "interpreter" },
@@ -173,12 +238,26 @@ fn main() {
             r.audio_hash,
             r.cycles
         );
-        println!("{:>11}  cpu share: {:.2}s of {:.2}s (devices alone {:.2} ms/frame)", "", (r.secs - r.dev_per_frame * frames as f64).max(0.0), r.secs, r.dev_per_frame * 1e3);
+        println!(
+            "{:>11}  cpu share: {:.2}s of {:.2}s (devices alone {:.2} ms/frame)",
+            "",
+            (r.secs - r.dev_per_frame * frames as f64).max(0.0),
+            r.secs,
+            r.dev_per_frame * 1e3
+        );
         results.push(r);
     }
     if let [a, b] = &results[..] {
         let cpu = |r: &Run| (r.secs - r.dev_per_frame * frames as f64).max(1e-9);
         println!("cpu-only speedup x{:.2}", cpu(a) / cpu(b));
-        println!("speedup x{:.2}; outputs {}", a.secs / b.secs, if a.fb_hash == b.fb_hash && a.audio_hash == b.audio_hash { "identical" } else { "DIFFER" });
+        println!(
+            "speedup x{:.2}; outputs {}",
+            a.secs / b.secs,
+            if a.fb_hash == b.fb_hash && a.audio_hash == b.audio_hash {
+                "identical"
+            } else {
+                "DIFFER"
+            }
+        );
     }
 }

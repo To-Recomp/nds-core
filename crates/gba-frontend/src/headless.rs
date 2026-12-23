@@ -74,7 +74,9 @@ pub fn run_headless(mut gba: gba::Gba, o: HeadlessOpts) -> Result<(u64, u64), St
         gba.slice_log = Some(String::new());
     }
     let mut script = match &o.script {
-        Some(p) => Some(Script::parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?),
+        Some(p) => Some(Script::parse(
+            &std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
+        )?),
         None => None,
     };
     if let Some(d) = &o.dump_dir {
@@ -150,7 +152,12 @@ pub fn run_headless(mut gba: gba::Gba, o: HeadlessOpts) -> Result<(u64, u64), St
     }
     if o.stats {
         let dt = t0.elapsed().as_secs_f64();
-        eprintln!("{} frames in {dt:.2}s ({:.1} fps), pc={:08x}", o.frames, o.frames as f64 / dt, gba.cpu.r[15]);
+        eprintln!(
+            "{} frames in {dt:.2}s ({:.1} fps), pc={:08x}",
+            o.frames,
+            o.frames as f64 / dt,
+            gba.cpu.r[15]
+        );
         let st = gba.stats;
         eprintln!(
             "lifted: {:.1} % of CPU cycles ({} blocks run); interpreter: {} instructions ({} from ROM, {} from RAM)",
@@ -162,7 +169,12 @@ pub fn run_headless(mut gba: gba::Gba, o: HeadlessOpts) -> Result<(u64, u64), St
         );
     }
     if let Some(v) = gba.verify_report() {
-        println!("verify: {} blocks run, {} checked, {} mismatches", v.blocks, v.checked, v.failures.len());
+        println!(
+            "verify: {} blocks run, {} checked, {} mismatches",
+            v.blocks,
+            v.checked,
+            v.failures.len()
+        );
         for f in &v.failures {
             println!("  {f}");
         }

@@ -371,7 +371,8 @@ impl Cpu {
     }
     #[inline]
     pub fn set_flags_nz(&mut self, res: u32) {
-        self.cpsr = (self.cpsr & !(FLAG_N | FLAG_Z)) | (res & FLAG_N) | if res == 0 { FLAG_Z } else { 0 };
+        self.cpsr =
+            (self.cpsr & !(FLAG_N | FLAG_Z)) | (res & FLAG_N) | if res == 0 { FLAG_Z } else { 0 };
     }
     #[inline]
     pub fn set_flag_c(&mut self, c: bool) {
@@ -749,7 +750,10 @@ impl Cpu {
     pub fn undefined<M: Mem>(&mut self, _m: &mut M, addr: u32) {
         let (base, bios) = self.vector_base();
         if bios {
-            eprintln!("[{:?}] undefined instruction at {:08X} (cpsr {:08X})", self.id, addr, self.cpsr);
+            eprintln!(
+                "[{:?}] undefined instruction at {:08X} (cpsr {:08X})",
+                self.id, addr, self.cpsr
+            );
             self.crashed = true;
             self.fault_pc = addr;
             return;

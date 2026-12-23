@@ -11,7 +11,10 @@ pub struct TexSnap {
 
 impl TexSnap {
     pub fn new() -> Self {
-        TexSnap { img: vec![0; 0x80000], pal: vec![0; 0xC000] }
+        TexSnap {
+            img: vec![0; 0x80000],
+            pal: vec![0; 0xC000],
+        }
     }
     pub fn load(&mut self, t: &dyn TexMem) {
         for (i, b) in self.img.iter_mut().enumerate() {
@@ -63,7 +66,9 @@ fn wrap(c: i32, size: u32, rep: bool, flip: bool) -> usize {
 
 #[inline]
 fn blend555(a: u16, b: u16, wa: u32, wb: u32) -> u16 {
-    let ch = |sh: u32| -> u16 { ((((a >> sh) & 31) as u32 * wa + ((b >> sh) & 31) as u32 * wb) >> 3) as u16 };
+    let ch = |sh: u32| -> u16 {
+        ((((a >> sh) & 31) as u32 * wa + ((b >> sh) & 31) as u32 * wb) >> 3) as u16
+    };
     ch(0) | (ch(5) << 5) | (ch(10) << 10)
 }
 

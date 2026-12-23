@@ -37,7 +37,11 @@ impl Fake {
 impl Mem for Fake {
     fn read8(&mut self, _: CpuId, a: u32) -> u8 {
         let h = self.hw(a & !1);
-        if a & 1 != 0 { (h >> 8) as u8 } else { h as u8 }
+        if a & 1 != 0 {
+            (h >> 8) as u8
+        } else {
+            h as u8
+        }
     }
     fn read16(&mut self, _: CpuId, a: u32) -> u16 {
         self.hw(a & !1)
@@ -86,7 +90,10 @@ const ADDR: u32 = 0x0200_0100;
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (self.0 >> 32) as u32
     }
 }
@@ -99,7 +106,8 @@ fn setup(case: &Case, rng: &mut Rng) -> (Cpu, Fake) {
         c.set_user_reg(i, rng.next());
     }
     let mode = MODES[(rng.next() % 7) as usize];
-    let flags = (rng.next() & 0xF800_0000) | (rng.next() & 0xC0) | if case.thumb { 0x20 } else { 0 };
+    let flags =
+        (rng.next() & 0xF800_0000) | (rng.next() & 0xC0) | if case.thumb { 0x20 } else { 0 };
     c.set_cpsr(flags | mode);
     for i in 0..15 {
         // mix of random values and small/aligned values to exercise address arithmetic
@@ -109,9 +117,17 @@ fn setup(case: &Case, rng: &mut Rng) -> (Cpu, Fake) {
             _ => rng.next(),
         };
     }
-    c.set_spsr((rng.next() & 0xF800_0000) | (rng.next() & 0xC0) | MODES[(rng.next() % 7) as usize] | if rng.next() % 2 == 0 { 0x20 } else { 0 });
+    c.set_spsr(
+        (rng.next() & 0xF800_0000)
+            | (rng.next() & 0xC0)
+            | MODES[(rng.next() % 7) as usize]
+            | if rng.next() % 2 == 0 { 0x20 } else { 0 },
+    );
     c.r[15] = ADDR;
-    let mut f = Fake { salt: rng.next(), ..Default::default() };
+    let mut f = Fake {
+        salt: rng.next(),
+        ..Default::default()
+    };
     for (i, w) in case.words.iter().enumerate() {
         if case.thumb {
             f.code.insert(ADDR + 2 * i as u32, *w as u16);
@@ -158,7 +174,11 @@ fn run_case(idx: usize, case: &Case, seed: u64) -> Result<bool, String> {
         }
     }
     let (sl, si) = (state(&cl), state(&ci));
-    let names = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "pc", "cpsr", "spsr", "u8", "u9", "u10", "u11", "u12", "u13", "u14", "halted", "crashed"];
+    let names = [
+        "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+        "r14", "pc", "cpsr", "spsr", "u8", "u9", "u10", "u11", "u12", "u13", "u14", "halted",
+        "crashed",
+    ];
     let mut errs = Vec::new();
     for (i, n) in names.iter().enumerate() {
         if sl[i] != si[i] {
@@ -166,7 +186,10 @@ fn run_case(idx: usize, case: &Case, seed: u64) -> Result<bool, String> {
         }
     }
     if fl.log != fi.log {
-        errs.push(format!("memory writes: lifted {:x?} interp {:x?}", fl.log, fi.log));
+        errs.push(format!(
+            "memory writes: lifted {:x?} interp {:x?}",
+            fl.log, fi.log
+        ));
     }
     if fl.events != fi.events {
         errs.push("tcm events differ".into());
@@ -175,9 +198,16 @@ fn run_case(idx: usize, case: &Case, seed: u64) -> Result<bool, String> {
     // the start of the next block (the dispatcher resets the sequential-fetch state).
     let (la, lc) = fi.last_cost.get();
     let target_fetched = (la ^ next) & !3 == 0 && (next & !1) != end;
-    let icycles = if target_fetched { fi.cycles - lc as u64 } else { fi.cycles };
+    let icycles = if target_fetched {
+        fi.cycles - lc as u64
+    } else {
+        fi.cycles
+    };
     if fl.cycles != icycles {
-        errs.push(format!("cycles: lifted {} interp {} (adjusted {})", fl.cycles, fi.cycles, icycles));
+        errs.push(format!(
+            "cycles: lifted {} interp {} (adjusted {})",
+            fl.cycles, fi.cycles, icycles
+        ));
     }
     if errs.is_empty() {
         Ok(true)
@@ -199,7 +229,11 @@ fn run_case(idx: usize, case: &Case, seed: u64) -> Result<bool, String> {
 #[test]
 fn lifted_blocks_match_interpreter() {
     let cases = cases();
-    assert!(cases.len() > 15000, "corpus unexpectedly small: {}", cases.len());
+    assert!(
+        cases.len() > 15000,
+        "corpus unexpectedly small: {}",
+        cases.len()
+    );
     let mut failures = Vec::new();
     let (mut compared, mut skipped) = (0usize, 0usize);
     for round in 0..3u64 {
@@ -211,9 +245,21 @@ fn lifted_blocks_match_interpreter() {
             }
         }
     }
-    assert!(compared > 10 * skipped, "too many skipped cases: {compared} compared, {skipped} skipped");
+    assert!(
+        compared > 10 * skipped,
+        "too many skipped cases: {compared} compared, {skipped} skipped"
+    );
     if !failures.is_empty() {
         let n = failures.len();
-        panic!("{n} divergences, first {}:\n{}", failures.len().min(8), failures.iter().take(8).cloned().collect::<Vec<_>>().join("\n\n"));
+        panic!(
+            "{n} divergences, first {}:\n{}",
+            failures.len().min(8),
+            failures
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        );
     }
 }

@@ -69,7 +69,13 @@ impl Layout {
         let scale = if s >= 1.0 { s.floor() } else { s };
         let w = (256.0 * scale) as u32;
         let h = (384.0 * scale) as u32;
-        Layout { scale, ox: (win_w.saturating_sub(w)) / 2, oy: (win_h.saturating_sub(h)) / 2, w, h }
+        Layout {
+            scale,
+            ox: (win_w.saturating_sub(w)) / 2,
+            oy: (win_h.saturating_sub(h)) / 2,
+            w,
+            h,
+        }
     }
 }
 
@@ -114,7 +120,11 @@ impl Script {
             entries.push(ScriptEntry { frame, keys, touch });
         }
         entries.sort_by_key(|e| e.frame); // stable: later lines win for equal frames
-        Ok(Script { entries, next: 0, cur: (0, None) })
+        Ok(Script {
+            entries,
+            next: 0,
+            cur: (0, None),
+        })
     }
 
     /// Input state for `frame` (frames must be queried in non-decreasing order).
@@ -177,12 +187,15 @@ mod tests {
         assert_eq!(window_to_touch(&l, 0.0, 384.0, true), Some((0, 0)));
         assert_eq!(window_to_touch(&l, 511.0, 767.0, true), Some((255, 191)));
         assert_eq!(window_to_touch(&l, 100.0, 100.0, true), None); // top screen
-        // dragging outside clamps
+                                                                   // dragging outside clamps
         assert_eq!(window_to_touch(&l, -50.0, 900.0, false), Some((0, 191)));
         assert_eq!(window_to_touch(&l, 1000.0, 100.0, false), Some((255, 0)));
         // letterboxed: wider window
         let l = Layout::new(1024, 768);
         assert_eq!(l.ox, 256);
-        assert_eq!(window_to_touch(&l, 256.0 + 2.0 * 10.0, 384.0 + 2.0 * 20.0, true), Some((10, 20)));
+        assert_eq!(
+            window_to_touch(&l, 256.0 + 2.0 * 10.0, 384.0 + 2.0 * 20.0, true),
+            Some((10, 20))
+        );
     }
 }

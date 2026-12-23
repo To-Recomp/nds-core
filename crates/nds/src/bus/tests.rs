@@ -87,7 +87,7 @@ fn dma_immediate_modes() {
     b.write32(A9, 0x0400_00C4, 0x8000_0000 | (2 << 21) | (1 << 23) | 3);
     // reads 0x108,0x108->0x0200_0008 (halfword 0x0108), then 0x0200_0006, 0x0200_0004
     assert_eq!(b.read16(A9, 0x0200_2000), 0x0100 + 1); // last halfword written = [0x0200_0004]
-    // ARM7 channel with 14-bit count where 0 = 0x4000
+                                                       // ARM7 channel with 14-bit count where 0 = 0x4000
     assert_eq!(Bus::dma_count(1, 0, 0), 0x4000);
     assert_eq!(Bus::dma_count(1, 3, 0), 0x10000);
     assert_eq!(Bus::dma_count(0, 2, 0), 0x20_0000);
@@ -103,7 +103,11 @@ fn dma_hblank_repeat_and_reload() {
     let sad = 0x0400_00D4;
     b.write32(A9, sad, 0x0200_0000);
     b.write32(A9, sad + 4, 0x0200_3000);
-    b.write32(A9, sad + 8, 0x8000_0000 | (2 << 27) | (1 << 25) | (3 << 21) | 2);
+    b.write32(
+        A9,
+        sad + 8,
+        0x8000_0000 | (2 << 27) | (1 << 25) | (3 << 21) | 2,
+    );
     b.dma_trigger(0, 2);
     assert_eq!(b.read16(A9, 0x0200_3000), 0x10);
     assert_eq!(b.read16(A9, 0x0200_3002), 0x11);
@@ -152,7 +156,10 @@ fn ipc_fifo_semantics() {
     // ARM9 and ARM7 enable their FIFOs; ARM7 wants "recv not empty" IRQ, ARM9 "send empty" IRQ
     b.write16(A9, 0x0400_0184, 0x8000 | 0x0004);
     b.write16(A7, 0x0400_0184, 0x8000 | 0x0400);
-    assert!(b.iflag[0] & (1 << 17) != 0, "send-empty irq when enabling on empty fifo");
+    assert!(
+        b.iflag[0] & (1 << 17) != 0,
+        "send-empty irq when enabling on empty fifo"
+    );
     b.iflag[0] = 0;
     b.write32(A9, 0x0400_0188, 0xDEAD_0001);
     b.write32(A9, 0x0400_0188, 0xDEAD_0002);
@@ -275,7 +282,11 @@ fn save_chip_through_auxspi() {
     // write enable + page write, then verify take_save
     let tx = |b: &mut Bus, bytes: &[u8]| {
         for (i, x) in bytes.iter().enumerate() {
-            b.write16(A9, 0x0400_01A0, 0xA000 | if i + 1 < bytes.len() { 0x40 } else { 0 });
+            b.write16(
+                A9,
+                0x0400_01A0,
+                0xA000 | if i + 1 < bytes.len() { 0x40 } else { 0 },
+            );
             b.write8(A9, 0x0400_01A2, *x);
         }
     };
@@ -301,11 +312,24 @@ fn rom_read_via_registers_and_cart_dma() {
     // DMA3: ROMDATA -> main RAM, 0x80 words, cart timing, src fixed
     b.write32(A9, 0x0400_00D4, 0x0410_0010);
     b.write32(A9, 0x0400_00D8, 0x0200_8000);
-    b.write32(A9, 0x0400_00DC, 0x8000_0000 | (5 << 27) | (1 << 26) | (2 << 23) | 0x80);
+    b.write32(
+        A9,
+        0x0400_00DC,
+        0x8000_0000 | (5 << 27) | (1 << 26) | (2 << 23) | 0x80,
+    );
     // start: 0x200 byte block
     b.write32(A9, 0x0400_01A4, 0x8000_0000 | (1 << 24));
     for i in 0..0x80u32 {
-        assert_eq!(b.read32(A9, 0x0200_8000 + i * 4), u32::from_le_bytes([rom[0x9000 + i as usize * 4], rom[0x9001 + i as usize * 4], rom[0x9002 + i as usize * 4], rom[0x9003 + i as usize * 4]]), "word {i}");
+        assert_eq!(
+            b.read32(A9, 0x0200_8000 + i * 4),
+            u32::from_le_bytes([
+                rom[0x9000 + i as usize * 4],
+                rom[0x9001 + i as usize * 4],
+                rom[0x9002 + i as usize * 4],
+                rom[0x9003 + i as usize * 4]
+            ]),
+            "word {i}"
+        );
     }
     assert_eq!(b.read32(A9, 0x0400_01A4) >> 31, 0);
     // chip id command with CPU polling of ROMDATA
@@ -348,11 +372,14 @@ fn page_hash_tracks_writes_by_any_master() {
     assert_ne!(l[1].1, l[2].1);
     assert_ne!(l[2].1, l[3].1);
     assert_ne!(l[3].1, l[4].1);
-    assert_eq!(l[0].1, page_hash(&{
-        let mut p = vec![0u8; 4096];
-        p[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-        p
-    }));
+    assert_eq!(
+        l[0].1,
+        page_hash(&{
+            let mut p = vec![0u8; 4096];
+            p[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+            p
+        })
+    );
     drop(l);
     // pcs in TCM / VRAM are never offered to the provider
     b.set_itcm(true, 0x0200_0000);
@@ -380,7 +407,10 @@ fn direct_boot_layout() {
     rom[0x5000] = 0xCC;
     let mut b = Bus::new_bare(rom, None, SaveType::Flash512K);
     let info = b.direct_boot();
-    assert_eq!((info.arm9_entry, info.arm7_entry), (0x0200_0000, 0x0238_0000));
+    assert_eq!(
+        (info.arm9_entry, info.arm7_entry),
+        (0x0200_0000, 0x0238_0000)
+    );
     assert_eq!(b.read8(A9, 0x0200_0000), 0xAA);
     assert_eq!(b.read8(A9, 0x0200_00FF), 0xBB);
     assert_eq!(b.read8(A7, 0x0238_0000), 0xCC);
@@ -404,11 +434,17 @@ fn boot_real_rom() {
         eprintln!("rom missing, skipping");
         return;
     };
-    let frames: usize = std::env::var("NDS_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let frames: usize = std::env::var("NDS_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120);
     let mut nds = crate::Nds::new(rom, None);
     for f in 0..frames {
         nds.run_frame();
-        if let Some(n) = std::env::var("NDS_DUMP_EVERY").ok().and_then(|v| v.parse::<usize>().ok()) {
+        if let Some(n) = std::env::var("NDS_DUMP_EVERY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
             if f % n == 0 {
                 let mut ppm = format!("P6\n256 384\n255\n").into_bytes();
                 for p in nds.framebuffer() {
@@ -418,12 +454,22 @@ fn boot_real_rom() {
             }
         }
         if f % 30 == 0 {
-            eprintln!("frame {f}: pc9={:08x} pc7={:08x} irq9={:x?} irq7={:x?}", nds.debug_pc(A9), nds.debug_pc(A7), nds.debug_irq(A9), nds.debug_irq(A7));
+            eprintln!(
+                "frame {f}: pc9={:08x} pc7={:08x} irq9={:x?} irq7={:x?}",
+                nds.debug_pc(A9),
+                nds.debug_pc(A7),
+                nds.debug_irq(A9),
+                nds.debug_irq(A7)
+            );
         }
     }
     let mut audio = Vec::new();
     nds.drain_audio(&mut audio);
-    eprintln!("audio: {} samples, peak {}", audio.len(), audio.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+    eprintln!(
+        "audio: {} samples, peak {}",
+        audio.len(),
+        audio.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
+    );
     let fb = nds.framebuffer();
     let mut ppm = format!("P6\n256 384\n255\n").into_bytes();
     for p in fb {
@@ -438,15 +484,36 @@ fn debug_state() {
     let path = std::env::var("NDS_ROM").unwrap_or("/mnt/library/games/The Legend of Zelda/Phantom Hourglass/DS/USA/The_Legend_of_Zelda_Phantom_Hourglass_USA_NDS-iND.nds".into());
     let Ok(rom) = std::fs::read(path) else { return };
     let mut nds = crate::Nds::new(rom, None);
-    for _ in 0..std::env::var("NDS_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(600) {
+    for _ in 0..std::env::var("NDS_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600)
+    {
         nds.run_frame();
     }
     let b = &mut nds.bus;
-    for i in 0..4 { let d = b.dma[0][i]; eprintln!("dma{i} sad={:08x} dad={:08x} cnt={:08x} icnt={:x}", d.sad, d.dad, d.cnt, d.icnt); }
+    for i in 0..4 {
+        let d = b.dma[0][i];
+        eprintln!(
+            "dma{i} sad={:08x} dad={:08x} cnt={:08x} icnt={:x}",
+            d.sad, d.dad, d.cnt, d.icnt
+        );
+    }
     eprintln!("ie={:x} if={:x} ime={:x}", b.ie[0], b.iflag[0], b.ime[0]);
     let g = b.gpu3d.as_mut().unwrap();
-    eprintln!("gxstat={:08x} {:?} busy={}", g.read_reg(0x0400_0600, 4), g.fifo_state(), g.busy());
-    eprintln!("flag={:x} ptr={:x} pc={:x} halted={}", nds.debug_peek32(A9, 0x27e0374), nds.debug_peek32(A9, 0x27e0378), nds.arm9.pc(), nds.arm9.halted);
+    eprintln!(
+        "gxstat={:08x} {:?} busy={}",
+        g.read_reg(0x0400_0600, 4),
+        g.fifo_state(),
+        g.busy()
+    );
+    eprintln!(
+        "flag={:x} ptr={:x} pc={:x} halted={}",
+        nds.debug_peek32(A9, 0x27e0374),
+        nds.debug_peek32(A9, 0x27e0378),
+        nds.arm9.pc(),
+        nds.arm9.halted
+    );
 }
 
 #[test]
@@ -455,8 +522,14 @@ fn debug_slices() {
     let path = std::env::var("NDS_ROM").unwrap_or("/mnt/library/games/The Legend of Zelda/Phantom Hourglass/DS/USA/The_Legend_of_Zelda_Phantom_Hourglass_USA_NDS-iND.nds".into());
     let Ok(rom) = std::fs::read(path) else { return };
     let mut nds = crate::Nds::new(rom, None);
-    let lo: u64 = std::env::var("T_LO").ok().and_then(|v| v.parse().ok()).unwrap_or(442_205_000);
-    let hi: u64 = std::env::var("T_HI").ok().and_then(|v| v.parse().ok()).unwrap_or(442_209_000);
+    let lo: u64 = std::env::var("T_LO")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(442_205_000);
+    let hi: u64 = std::env::var("T_HI")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(442_209_000);
     while nds.debug_cycles().0 < lo {
         nds.run_slice();
     }
@@ -469,8 +542,17 @@ fn debug_slices() {
         log.borrow_mut().clear();
         nds.run_slice();
         let l = log.borrow();
-        let s: Vec<String> = l.iter().filter(|x| x.0 == 0).map(|x| format!("{:x}", x.1)).collect();
-        eprintln!("T{} irq9={:x?} | {}", nds.debug_cycles().0, nds.debug_irq(A9), s.join(" "));
+        let s: Vec<String> = l
+            .iter()
+            .filter(|x| x.0 == 0)
+            .map(|x| format!("{:x}", x.1))
+            .collect();
+        eprintln!(
+            "T{} irq9={:x?} | {}",
+            nds.debug_cycles().0,
+            nds.debug_irq(A9),
+            s.join(" ")
+        );
     }
 }
 
@@ -480,7 +562,11 @@ fn extkeyin_pen_down_is_bit6() {
     assert_eq!(b.read16(A7, 0x0400_0136) & 0x40, 0x40, "pen up");
     b.set_input(0, Some((10, 10)));
     assert_eq!(b.read16(A7, 0x0400_0136) & 0x40, 0, "pen down");
-    assert_eq!(b.read16(A7, 0x0400_0136) & 0x08, 0x08, "bit 3 is not the pen");
+    assert_eq!(
+        b.read16(A7, 0x0400_0136) & 0x08,
+        0x08,
+        "bit 3 is not the pen"
+    );
 }
 
 #[test]
@@ -529,19 +615,33 @@ fn arm9_caches_charge_hits_cheaply_once_enabled_through_cp15() {
     cpu.cp15_write(&mut b, 0, 2, 0, 0, 1);
     cpu.cp15_write(&mut b, 0, 2, 0, 1, 1);
     cpu.cp15_write(&mut b, 0, 3, 0, 0, 1);
-    assert_eq!(b.access_cost(A9, 0x0200_1000, true), flat, "caches still off");
+    assert_eq!(
+        b.access_cost(A9, 0x0200_1000, true),
+        flat,
+        "caches still off"
+    );
     cpu.cp15_write(&mut b, 0, 1, 0, 0, 0x0000_1005); // PU + D-cache + I-cache
     let miss = b.access_cost(A9, 0x0200_1000, true);
     let hit = b.access_cost(A9, 0x0200_1004, true); // same 32-byte line
-    assert!(hit < flat && hit < miss, "hit {hit} miss {miss} flat {flat}");
+    assert!(
+        hit < flat && hit < miss,
+        "hit {hit} miss {miss} flat {flat}"
+    );
     assert_eq!(b.fetch_cost(A9, 0x0200_2000, true), miss);
     assert_eq!(b.fetch_cost(A9, 0x0200_2010, true), hit);
-    assert!(b.store_cost(A9, 0x0200_3000, true) < flat, "bufferable store");
+    assert!(
+        b.store_cost(A9, 0x0200_3000, true) < flat,
+        "bufferable store"
+    );
     // Outside the region nothing changes; invalidating forgets the lines.
     assert_eq!(b.access_cost(A9, 0x0280_0000 & 0x02FF_FFFF, true), flat);
     cpu.cp15_write(&mut b, 0, 7, 6, 0, 0);
     assert_eq!(b.access_cost(A9, 0x0200_1000, true), miss);
-    assert_eq!(b.fetch_cost(A9, 0x0200_2000, true), hit, "I-cache survives a D-cache invalidate");
+    assert_eq!(
+        b.fetch_cost(A9, 0x0200_2000, true),
+        hit,
+        "I-cache survives a D-cache invalidate"
+    );
 }
 
 const POWCNT1: u32 = 0x0400_0304;
@@ -553,7 +653,7 @@ fn bus_3d_on_touch_screen() -> Bus {
     let mut b = Bus::new(vec![0; 0x1000], None);
     b.write16(A9, POWCNT1, 0x020F);
     b.write32(A9, DISPCNT_A, 0x0001_1108); // BG0 on + 3D, OBJ on
-    // every OBJ off (attr0 bit 9 = disable) so only the ones a test enables count
+                                           // every OBJ off (attr0 bit 9 = disable) so only the ones a test enables count
     for i in 0..128 {
         b.write16(A9, OAM_A + i * 8, 0x0200);
     }
@@ -637,7 +737,10 @@ fn touch_screen_3d_ends_under_a_big_sprite_overlay() {
         set_obj(&mut b, 2 + i as u32, 0x4000 | 120, 0xC000 | (i * 32));
     }
     assert!(b.touch_obj_cover_px() >= TOUCH_OVERLAY_PX);
-    assert!(!b.touch_screen_is_3d(), "no vblank needed: the overlay is read live");
+    assert!(
+        !b.touch_screen_is_3d(),
+        "no vblank needed: the overlay is read live"
+    );
     // closing it restores the walk context
     for i in 0..8u32 {
         set_obj(&mut b, 2 + i, 0x0200, 0);
@@ -674,9 +777,21 @@ fn entry_writes_fire_once_at_the_matching_entry_and_expire() {
         r
     };
     let mut b = bus();
-    let e = |pc, r0, addr, until| EntryWrite { cpu: A9, pc, r0: Some(r0), addr_reg: None, half: false, addr, value: 0xabcd, until };
+    let e = |pc, r0, addr, until| EntryWrite {
+        cpu: A9,
+        pc,
+        r0: Some(r0),
+        addr_reg: None,
+        half: false,
+        addr,
+        value: 0xabcd,
+        until,
+    };
     b.cycles = 100;
-    b.entry_writes = vec![e(0x0200_1000, 7, 0x0200_0100, 1000), e(0x0200_1000, 8, 0x0200_0104, 50)];
+    b.entry_writes = vec![
+        e(0x0200_1000, 7, 0x0200_0100, 1000),
+        e(0x0200_1000, 8, 0x0200_0104, 50),
+    ];
     b.run_entry_writes(A9, 0x0200_2000, &regs(7));
     assert_eq!(b.read32(A9, 0x0200_0100), 0, "other pc");
     b.run_entry_writes(A9, 0x0200_1000, &regs(9));
@@ -698,12 +813,25 @@ fn queued_entry_writes_fire_oldest_first_so_the_newest_value_wins() {
     b.cycles = 10;
     for frame in 0..3u32 {
         for field in 0..4u32 {
-            b.entry_writes.push(EntryWrite { cpu: A9, pc: 0x0200_3000, r0: None, addr_reg: None, half: false, addr: 0x0200_0200 + 4 * field, value: 100 * (frame + 1) + field, until: 1000 });
+            b.entry_writes.push(EntryWrite {
+                cpu: A9,
+                pc: 0x0200_3000,
+                r0: None,
+                addr_reg: None,
+                half: false,
+                addr: 0x0200_0200 + 4 * field,
+                value: 100 * (frame + 1) + field,
+                until: 1000,
+            });
         }
     }
     b.run_entry_writes(A9, 0x0200_3000, &r);
     for field in 0..4u32 {
-        assert_eq!(b.read32(A9, 0x0200_0200 + 4 * field), 300 + field, "field {field}");
+        assert_eq!(
+            b.read32(A9, 0x0200_0200 + 4 * field),
+            300 + field,
+            "field {field}"
+        );
     }
     assert!(b.entry_writes.is_empty());
 }

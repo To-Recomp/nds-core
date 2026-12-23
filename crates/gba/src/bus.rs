@@ -102,7 +102,11 @@ impl Bus {
         } else {
             Vec::new()
         };
-        let eeprom = Eeprom::new(if save_type == SaveType::Eeprom { save } else { None });
+        let eeprom = Eeprom::new(if save_type == SaveType::Eeprom {
+            save
+        } else {
+            None
+        });
         Bus {
             cycles: 0,
             until: 0,
@@ -218,9 +222,22 @@ impl Bus {
         eat(&self.io_misc);
         eat(&self.cycles.to_le_bytes());
         eat(&self.hw.to_le_bytes());
-        eat(&[self.ie as u8, (self.ie >> 8) as u8, self.iflags as u8, (self.iflags >> 8) as u8, self.ime as u8, self.line as u8]);
+        eat(&[
+            self.ie as u8,
+            (self.ie >> 8) as u8,
+            self.iflags as u8,
+            (self.iflags >> 8) as u8,
+            self.ime as u8,
+            self.line as u8,
+        ]);
         for t in &self.timers {
-            eat(&[t.counter as u8, (t.counter >> 8) as u8, t.reload as u8, (t.reload >> 8) as u8, t.ctrl as u8]);
+            eat(&[
+                t.counter as u8,
+                (t.counter >> 8) as u8,
+                t.reload as u8,
+                (t.reload >> 8) as u8,
+                t.ctrl as u8,
+            ]);
         }
         for d in &self.dma {
             eat(&d.isad.to_le_bytes());
@@ -253,7 +270,11 @@ impl Bus {
     fn check_keypad_irq(&mut self) {
         if self.keycnt & 0x4000 != 0 {
             let sel = self.keycnt & 0x3FF;
-            let hit = if self.keycnt & 0x8000 != 0 { sel != 0 && self.keys & sel == sel } else { self.keys & sel != 0 };
+            let hit = if self.keycnt & 0x8000 != 0 {
+                sel != 0 && self.keys & sel == sel
+            } else {
+                self.keys & sel != 0
+            };
             if hit {
                 self.iflags |= IRQ_KEYPAD;
             }
@@ -289,14 +310,22 @@ impl Bus {
     #[inline]
     fn vram_off(a: u32) -> usize {
         let o = (a & 0x1_FFFF) as usize;
-        if o >= 0x18000 { o - 0x8000 } else { o }
+        if o >= 0x18000 {
+            o - 0x8000
+        } else {
+            o
+        }
     }
 
     /// Mark `n` work-RAM bytes at `a` (region 2 or 3) as read in the debug log.
     #[inline]
     fn log_ram_read(&mut self, a: u32, n: usize) {
         if let Some(l) = self.ram_reads.as_deref_mut() {
-            let o = if a >> 24 == 2 { (a & 0x3FFFF) as usize } else { 0x40000 + (a & 0x7FFF) as usize };
+            let o = if a >> 24 == 2 {
+                (a & 0x3FFFF) as usize
+            } else {
+                0x40000 + (a & 0x7FFF) as usize
+            };
             for f in l.iter_mut().skip(o).take(n) {
                 *f = true;
             }
@@ -358,7 +387,10 @@ impl Bus {
             self.log_ram_read(a, 2);
         }
         match a >> 24 {
-            2 => u16::from_le_bytes([self.ewram[(a & 0x3FFFF) as usize], self.ewram[((a & 0x3FFFF) + 1) as usize]]),
+            2 => u16::from_le_bytes([
+                self.ewram[(a & 0x3FFFF) as usize],
+                self.ewram[((a & 0x3FFFF) + 1) as usize],
+            ]),
             3 => {
                 let o = (a & 0x7FFF) as usize;
                 u16::from_le_bytes([self.iwram[o], self.iwram[o + 1]])
@@ -413,7 +445,11 @@ impl Bus {
             6 => {
                 // Byte writes reach only the BG part of VRAM, duplicated into both bytes.
                 let o = Self::vram_off(a);
-                let bg_end = if self.ppu.read_reg(0) & 7 >= 3 { 0x14000 } else { 0x10000 };
+                let bg_end = if self.ppu.read_reg(0) & 7 >= 3 {
+                    0x14000
+                } else {
+                    0x10000
+                };
                 if o < bg_end {
                     self.vram[o & !1] = v;
                     self.vram[o | 1] = v;
@@ -510,7 +546,11 @@ impl Bus {
             }
             0x100..=0x10E => {
                 let t = ((off - 0x100) / 4) as usize;
-                if off & 2 == 0 { self.timer_counter(t) } else { self.timers[t].ctrl }
+                if off & 2 == 0 {
+                    self.timer_counter(t)
+                } else {
+                    self.timers[t].ctrl
+                }
             }
             0x130 => !self.keys & 0x3FF,
             0x132 => self.keycnt,
@@ -560,7 +600,11 @@ impl Bus {
             }
             _ => {
                 let cur = self.io_read_raw16(off & !1);
-                let new = if off & 1 == 0 { cur & 0xFF00 | v as u16 } else { cur & 0x00FF | (v as u16) << 8 };
+                let new = if off & 1 == 0 {
+                    cur & 0xFF00 | v as u16
+                } else {
+                    cur & 0x00FF | (v as u16) << 8
+                };
                 self.io_write16(off & !1, new);
             }
         }
@@ -592,7 +636,11 @@ impl Bus {
             }
             _ => {
                 let t = ((off - 0x100) / 4) as usize;
-                if off & 2 == 0 { self.timers[t].reload } else { self.timers[t].ctrl }
+                if off & 2 == 0 {
+                    self.timers[t].reload
+                } else {
+                    self.timers[t].ctrl
+                }
             }
         }
     }
@@ -745,7 +793,17 @@ impl Bus {
     }
 
     fn dma_count(ch: usize, c: u16) -> u32 {
-        if c == 0 { if ch == 3 { 0x10000 } else { 0x4000 } } else if ch == 3 { c as u32 } else { (c & 0x3FFF) as u32 }
+        if c == 0 {
+            if ch == 3 {
+                0x10000
+            } else {
+                0x4000
+            }
+        } else if ch == 3 {
+            c as u32
+        } else {
+            (c & 0x3FFF) as u32
+        }
     }
 
     fn dma_trigger(&mut self, when: DmaWhen) {
@@ -760,7 +818,10 @@ impl Bus {
     fn dma_trigger_fifo(&mut self, fifo: usize) {
         let ch = 1 + fifo;
         let c = self.dma[ch].ctrl;
-        if c & 0x8000 != 0 && Self::dma_when(c) == Some(DmaWhen::Fifo) && self.dma[ch].idad == 0x0400_00A0 + 4 * fifo as u32 {
+        if c & 0x8000 != 0
+            && Self::dma_when(c) == Some(DmaWhen::Fifo)
+            && self.dma[ch].idad == 0x0400_00A0 + 4 * fifo as u32
+        {
             self.run_dma(ch);
         }
     }
@@ -828,7 +889,11 @@ impl Bus {
     pub fn advance_hw(&mut self) {
         let target = self.cycles / 2;
         while self.hw < target {
-            let remain_line = if self.line_cycle < HBLANK_START { HBLANK_START - self.line_cycle } else { CYCLES_PER_LINE - self.line_cycle };
+            let remain_line = if self.line_cycle < HBLANK_START {
+                HBLANK_START - self.line_cycle
+            } else {
+                CYCLES_PER_LINE - self.line_cycle
+            };
             let n = ((target - self.hw) as u32).min(remain_line);
             self.hw += n as u64;
             self.step_timers(n);
@@ -870,7 +935,11 @@ impl Bus {
 
     /// GBA cycles until the next video event (used to bound CPU slices).
     pub fn cycles_to_event(&self) -> u32 {
-        if self.line_cycle < HBLANK_START { HBLANK_START - self.line_cycle } else { CYCLES_PER_LINE - self.line_cycle }
+        if self.line_cycle < HBLANK_START {
+            HBLANK_START - self.line_cycle
+        } else {
+            CYCLES_PER_LINE - self.line_cycle
+        }
     }
 
     /// Earliest timer overflow in GBA cycles, `u32::MAX` if none can occur soon.
@@ -917,11 +986,27 @@ impl Mem for Bus {
     /// Extra cost in units (2 per GBA cycle) of a non-sequential access, from the waitstate of the region.
     fn cost(&self, _id: CpuId, a: u32, is32: bool) -> u32 {
         let w = match a >> 24 {
-            2 => if is32 { 5 } else { 2 },
-            5 | 6 | 7 => if is32 { 1 } else { 0 },
+            2 => {
+                if is32 {
+                    5
+                } else {
+                    2
+                }
+            }
+            5 | 6 | 7 => {
+                if is32 {
+                    1
+                } else {
+                    0
+                }
+            }
             8..=0xD => {
                 let n = [4, 3, 2, 8][((self.waitcnt >> 2) & 3) as usize] as u32;
-                if is32 { n + 1 + 1 } else { n }
+                if is32 {
+                    n + 1 + 1
+                } else {
+                    n
+                }
             }
             0xE | 0xF => 4,
             _ => 0,
@@ -933,7 +1018,9 @@ impl Mem for Bus {
     }
     #[inline(always)]
     fn must_yield(&self, cpsr: u32) -> bool {
-        self.cycles >= self.until || self.halt_req || (cpsr & nds::cpu::FLAG_I == 0 && self.irq_line())
+        self.cycles >= self.until
+            || self.halt_req
+            || (cpsr & nds::cpu::FLAG_I == 0 && self.irq_line())
     }
     fn set_itcm(&mut self, _enabled: bool, _size: u32) {}
     fn set_dtcm(&mut self, _enabled: bool, _base: u32, _size: u32) {}
