@@ -3,7 +3,7 @@
 mod bus;
 pub mod save;
 
-pub use bus::Bus;
+pub use bus::{Bus, RamWrite};
 use nds::cpu::{Cpu, FLAG_I};
 
 pub const WIDTH: usize = gba_ppu::W;
@@ -81,6 +81,18 @@ pub struct Snapshot {
     cpu: Cpu,
 }
 
+/// A watched write with the instruction that made it (see [`Gba::watch_ram`]).
+#[derive(Clone, Copy, Debug)]
+pub struct WatchHit {
+    /// Address of the storing instruction (`0xFFFF_FFFF`: not a CPU store, a DMA the hardware ran between instructions).
+    pub pc: u32,
+    pub thumb: bool,
+    pub lr: u32,
+    pub write: RamWrite,
+    /// Bus cycle counter at the write.
+    pub cycle: u64,
+}
+
 pub struct Gba {
     pub bus: Bus,
     pub cpu: Cpu,
@@ -93,7 +105,13 @@ pub struct Gba {
     pub stats: RunStats,
     /// Debug: `cycles pc cpsr` at the start of every CPU slice (see `--slice-log`); `None` = off.
     pub slice_log: Option<String>,
+    /// Writes into the watched ranges (`watch_ram`), oldest first; those beyond `WATCH_LOG_MAX` are counted in `watch_dropped`, not kept.
+    pub watch_log: Vec<WatchHit>,
+    pub watch_dropped: u64,
 }
+
+/// Most watched writes kept between two `Gba::take_watch_log` calls.
+pub const WATCH_LOG_MAX: usize = 65536;
 
 /// Executed instruction starts (ARM and Thumb, one bit per halfword each), recorded by the interpreter: cartridge ROM
 /// and internal work RAM (code the game copied there).
@@ -129,7 +147,43 @@ impl Gba {
             coverage: None,
             stats: RunStats::default(),
             slice_log: None,
+            watch_log: Vec::new(),
+            watch_dropped: 0,
         }
+    }
+
+    /// Log writes into the work-RAM range `lo..hi` with the writing instruction. While a watch is set the machine runs
+    /// on the interpreter (recompiled blocks do not know the instruction that stored) and results stay identical.
+    pub fn watch_ram(&mut self, lo: u32, hi: u32) {
+        self.bus.watch_ram(lo, hi);
+    }
+
+    pub fn unwatch_ram(&mut self) {
+        self.bus.unwatch_ram();
+        self.watch_log.clear();
+        self.watch_dropped = 0;
+    }
+
+    /// The writes logged since the last call and how many later ones did not fit.
+    pub fn take_watch_log(&mut self) -> (Vec<WatchHit>, u64) {
+        (
+            std::mem::take(&mut self.watch_log),
+            std::mem::take(&mut self.watch_dropped),
+        )
+    }
+
+    fn stamp_writes(&mut self, pc: u32, thumb: bool) {
+        let (lr, cycle) = (self.cpu.r[14], self.bus.cycles);
+        let writes = self.bus.take_ram_writes();
+        log_writes(
+            &mut self.watch_log,
+            &mut self.watch_dropped,
+            writes,
+            pc,
+            thumb,
+            lr,
+            cycle,
+        );
     }
 
     /// Enable block verification (see [`Verify`]); needs a code provider.
@@ -285,6 +339,8 @@ impl Gba {
             coverage: None,
             stats: RunStats::default(),
             slice_log: None,
+            watch_log: Vec::new(),
+            watch_dropped: 0,
         }
     }
 
@@ -349,9 +405,12 @@ impl Gba {
     }
 
     fn run_slice(&mut self) {
+        self.bus.advance_hw();
+        if self.bus.is_watching() {
+            self.stamp_writes(0xFFFF_FFFF, false);
+        }
         let bus = &mut self.bus;
         let cpu = &mut self.cpu;
-        bus.advance_hw();
         if bus.halt_req {
             bus.halt_req = false;
             cpu.halted = true;
@@ -382,7 +441,7 @@ impl Gba {
                 cpu.take_irq(bus);
             }
             let (pc, thumb) = (cpu.r[15], cpu.is_thumb());
-            if let Some(p) = &self.provider {
+            if let Some(p) = self.provider.as_ref().filter(|_| !bus.is_watching()) {
                 let hash = if (0x0800_0000..0x0E00_0000).contains(&pc) {
                     let page = ((pc & 0x01FF_FFFF) >> 12) as usize;
                     self.page_hashes
@@ -452,6 +511,18 @@ impl Gba {
             }
             let c0 = bus.cycles;
             cpu.step(bus);
+            if bus.is_watching() {
+                let writes = bus.take_ram_writes();
+                log_writes(
+                    &mut self.watch_log,
+                    &mut self.watch_dropped,
+                    writes,
+                    pc,
+                    thumb,
+                    cpu.r[14],
+                    bus.cycles,
+                );
+            }
             self.stats.interp_steps += 1;
             self.stats.interp_rom_steps += (0x0800_0000..0x0E00_0000).contains(&pc) as u64;
             self.stats.interp_cycles += bus.cycles - c0;
@@ -465,6 +536,30 @@ impl Gba {
         }
         if bus.cycles < until && cpu.halted {
             bus.cycles = until;
+        }
+    }
+}
+
+fn log_writes(
+    log: &mut Vec<WatchHit>,
+    dropped: &mut u64,
+    writes: Vec<RamWrite>,
+    pc: u32,
+    thumb: bool,
+    lr: u32,
+    cycle: u64,
+) {
+    for write in writes {
+        if log.len() >= WATCH_LOG_MAX {
+            *dropped += 1;
+        } else {
+            log.push(WatchHit {
+                pc,
+                thumb,
+                lr,
+                write,
+                cycle,
+            });
         }
     }
 }
@@ -689,5 +784,51 @@ mod tests {
         f.bus.write8(0x0300_0010, 0xAA);
         assert_eq!(g.bus.peek_work_ram(0x0300_0010), 0x78);
         assert_eq!(f.bus.peek_work_ram(0x0300_0010), 0xAA);
+    }
+
+    #[test]
+    fn watch_logs_the_storing_instruction_and_changes_nothing() {
+        // str / strb into EWRAM, a store into IWRAM, an unwatched strh, then a loop.
+        let prog = [
+            0xE3A0_0402, // mov r0, #0x02000000
+            0xE3A0_1055, // mov r1, #0x55
+            0xE580_1010, // str r1, [r0, #0x10]
+            0xE5C0_1021, // strb r1, [r0, #0x21]
+            0xE3A0_2403, // mov r2, #0x03000000
+            0xE582_1004, // str r1, [r2, #4]
+            0xE1C0_10B8, // strh r1, [r0, #8]
+            0xEAFF_FFFE, // b .
+        ];
+        let mut plain = Gba::new(rom(&prog), None);
+        for _ in 0..2 {
+            plain.run_frame();
+        }
+        let mut g = Gba::new(rom(&prog), None);
+        g.watch_ram(0x0200_0010, 0x0200_0012);
+        g.watch_ram(0x0200_0021, 0x0200_0022);
+        g.watch_ram(0x0300_0004, 0x0300_0005);
+        for _ in 0..2 {
+            g.run_frame();
+        }
+        let (hits, dropped) = g.take_watch_log();
+        assert_eq!(dropped, 0);
+        let seen: Vec<_> = hits
+            .iter()
+            .map(|h| (h.pc, h.write.addr, h.write.n, h.write.old, h.write.new))
+            .collect();
+        // A word store is two halfword writes, only those inside a range are logged; the strh at +8 is outside every range.
+        assert_eq!(
+            seen,
+            vec![
+                (0x0800_0008, 0x0200_0010, 2, 0, 0x55),
+                (0x0800_000C, 0x0200_0021, 1, 0, 0x55),
+                (0x0800_0014, 0x0300_0004, 2, 0, 0x55),
+            ]
+        );
+        assert!(hits.iter().all(|h| !h.thumb));
+        // Watching only observes: same memory and devices as the unwatched run.
+        assert_eq!(g.bus.state_hash(), plain.bus.state_hash());
+        g.unwatch_ram();
+        assert!(!g.bus.is_watching());
     }
 }

@@ -48,6 +48,16 @@ enum DmaWhen {
     Fifo,
 }
 
+/// One write into a watched work-RAM range (`Bus::watch_ram`): address of the first byte, size in bytes (1, 2 or 4 is
+/// reported as the bus sees it: a 32-bit store is two halfword writes), value before and after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamWrite {
+    pub addr: u32,
+    pub n: u8,
+    pub old: u16,
+    pub new: u16,
+}
+
 #[derive(Clone)]
 pub struct Bus {
     pub cycles: u64,
@@ -92,6 +102,9 @@ pub struct Bus {
     code_lo: u32,
     code_len: u32,
     code_dirty: bool,
+    /// Debug: watched work-RAM ranges `lo..hi` and the writes into them since the last `take_ram_writes`.
+    watch: Vec<(u32, u32)>,
+    ram_writes: Vec<RamWrite>,
 }
 
 impl Bus {
@@ -145,7 +158,59 @@ impl Bus {
             code_lo: 0,
             code_len: 0,
             code_dirty: true,
+            watch: Vec::new(),
+            ram_writes: Vec::new(),
         }
+    }
+
+    /// Debug: log every write into the work-RAM range `lo..hi` (bus addresses, regions 2 and 3); the CPU stores and
+    /// DMA both reach it. Ranges add up; `unwatch_ram` clears them all.
+    pub fn watch_ram(&mut self, lo: u32, hi: u32) {
+        self.watch.push((lo, hi));
+    }
+
+    pub fn unwatch_ram(&mut self) {
+        self.watch.clear();
+        self.ram_writes.clear();
+    }
+
+    #[inline]
+    pub fn is_watching(&self) -> bool {
+        !self.watch.is_empty()
+    }
+
+    /// The watched writes since the last call (oldest first), emptying the log. A write that does not change the
+    /// byte is logged too.
+    pub fn take_ram_writes(&mut self) -> Vec<RamWrite> {
+        std::mem::take(&mut self.ram_writes)
+    }
+
+    #[cold]
+    fn log_watched(&mut self, a: u32, n: u8, new: u16) {
+        if !self
+            .watch
+            .iter()
+            .any(|&(lo, hi)| a < hi && a + n as u32 > lo)
+        {
+            return;
+        }
+        let o = (a & if a >> 24 == 2 { 0x3FFFF } else { 0x7FFF }) as usize;
+        let m: &[u8] = if a >> 24 == 2 {
+            &self.ewram[..]
+        } else {
+            &self.iwram[..]
+        };
+        let old = if n == 1 {
+            m[o] as u16
+        } else {
+            m[o] as u16 | (m[o + 1] as u16) << 8
+        };
+        self.ram_writes.push(RamWrite {
+            addr: a,
+            n,
+            old,
+            new,
+        });
     }
 
     /// Watch the internal work RAM `lo..hi` (bus addresses) for writes: they set the flag `take_code_dirty` reads.
@@ -445,6 +510,9 @@ impl Bus {
     }
 
     pub fn write8(&mut self, a: u32, v: u8) {
+        if !self.watch.is_empty() && matches!(a >> 24, 2 | 3) {
+            self.log_watched(a, 1, v as u16);
+        }
         match a >> 24 {
             2 => self.ewram[(a & 0x3FFFF) as usize] = v,
             3 => {
@@ -483,6 +551,9 @@ impl Bus {
 
     pub fn write16(&mut self, a: u32, v: u16) {
         let a = a & !1;
+        if !self.watch.is_empty() && matches!(a >> 24, 2 | 3) {
+            self.log_watched(a, 2, v);
+        }
         let b = v.to_le_bytes();
         match a >> 24 {
             2 => {
