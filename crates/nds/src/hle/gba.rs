@@ -78,7 +78,12 @@ impl Cpu {
         match num & 0xFF {
             0x00 => self.gba_soft_reset(m),
             0x01 => self.gba_ram_reset(m),
-            0x02 | 0x03 => self.halted = true,
+            0x02 => self.halted = true,
+            // Stop writes HALTCNT bit 7 like the BIOS does, so the machine knows it has to wait for the keypad.
+            0x03 => {
+                m.write8(self.id, 0x0400_0301, 0x80);
+                self.halted = true;
+            }
             0x04 => {
                 let (d, f) = (self.r[0] != 0, self.r[1]);
                 return self.intr_wait(m, d, f);

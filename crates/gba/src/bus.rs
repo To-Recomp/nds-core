@@ -77,6 +77,8 @@ pub struct Bus {
     ime: u16,
     waitcnt: u16,
     pub halt_req: bool,
+    /// STOP mode (HALTCNT bit 7 written): the CPU sleeps until the keypad condition of KEYCNT holds (see `irq_wake`).
+    pub stopped: bool,
     keys: u16,
     keycnt: u16,
     timers: [Timer; 4],
@@ -132,6 +134,7 @@ impl Bus {
             ime: 0,
             waitcnt: 0,
             halt_req: false,
+            stopped: false,
             keys: 0,
             keycnt: 0,
             timers: [Timer::default(); 4],
@@ -267,17 +270,19 @@ impl Bus {
         self.check_keypad_irq();
     }
 
+    /// KEYCNT's key selection holds for the keys pressed now (AND: all selected keys; OR: any).
+    fn keypad_condition(&self) -> bool {
+        let sel = self.keycnt & 0x3FF;
+        if self.keycnt & 0x8000 != 0 {
+            sel != 0 && self.keys & sel == sel
+        } else {
+            self.keys & sel != 0
+        }
+    }
+
     fn check_keypad_irq(&mut self) {
-        if self.keycnt & 0x4000 != 0 {
-            let sel = self.keycnt & 0x3FF;
-            let hit = if self.keycnt & 0x8000 != 0 {
-                sel != 0 && self.keys & sel == sel
-            } else {
-                self.keys & sel != 0
-            };
-            if hit {
-                self.iflags |= IRQ_KEYPAD;
-            }
+        if self.keycnt & 0x4000 != 0 && self.keypad_condition() {
+            self.iflags |= IRQ_KEYPAD;
         }
     }
 
@@ -293,7 +298,17 @@ impl Bus {
     }
     /// Halt wake-up condition: any enabled interrupt pending, whatever IME and CPSR.I say.
     #[inline]
-    pub fn irq_wake(&self) -> bool {
+    /// Whether a sleeping CPU wakes now. HALT: any enabled interrupt request. STOP (the BIOS call the game's "Sleep" uses): only the keypad
+    /// condition of KEYCNT, whether or not KEYCNT's interrupt-enable bit is set (the game leaves it clear and its on-screen text promises
+    /// that SELECT+L+R returns from Sleep); the clocks are off, so timers, video and the other sources cannot wake it.
+    pub fn irq_wake(&mut self) -> bool {
+        if self.stopped {
+            if self.keypad_condition() {
+                self.stopped = false;
+                return true;
+            }
+            return false;
+        }
         self.ie & self.iflags != 0
     }
 
@@ -590,6 +605,7 @@ impl Bus {
             }
             0x301 => {
                 self.halt_req = true;
+                self.stopped = v & 0x80 != 0;
                 self.io_misc[off as usize] = v;
             }
             0x202 => {
@@ -693,7 +709,8 @@ impl Bus {
             0x208 => self.ime = v & 1,
             0x300 => {
                 if v & 0x8000 != 0 {
-                    self.halt_req = true; // STOP is treated as HALT
+                    self.halt_req = true;
+                    self.stopped = true;
                 }
                 self.io_misc[0x300] = v as u8;
             }

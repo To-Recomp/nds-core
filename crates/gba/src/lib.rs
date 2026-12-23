@@ -614,6 +614,66 @@ mod tests {
         assert_eq!(g.cpu.r[0], 0x77, "restored bytes: recompiled again");
     }
 
+    /// Sleep as the game does it: IE = keypad only, KEYCNT = AND of Select+L+R without the interrupt-enable bit, IME on, BIOS call 3 (Stop).
+    fn stop_machine() -> Gba {
+        let mut g = Gba::new(
+            rom(&[
+                0xE3A0_0301, // mov r0, #0x04000000
+                0xE280_0C02, // add r0, r0, #0x200
+                0xE3A0_1A01, // mov r1, #0x1000 (keypad)
+                0xE1C0_10B0, // strh r1, [r0]        IE
+                0xE3A0_1001, // mov r1, #1
+                0xE1C0_10B8, // strh r1, [r0, #8]    IME
+                0xEF03_0000, // swi 3 (Stop)
+                0xE3A0_5001, // mov r5, #1           woke up
+                0xEAFF_FFFE, // b .
+            ]),
+            None,
+        );
+        // KEYCNT = 0x8304 (AND, Select+R+L, interrupt-enable bit 14 clear), written from the test to keep the program short
+        g.bus.write16(0x0400_0132, 0x8304);
+        g
+    }
+
+    #[test]
+    fn stop_sleeps_until_the_keypad_condition_holds_even_with_the_keypad_interrupt_disabled() {
+        let mut g = stop_machine();
+        for _ in 0..5 {
+            g.run_frame();
+        }
+        assert_eq!(g.cpu.r[5], 0, "Stop: still asleep");
+        assert!(g.bus.stopped);
+        g.set_keys(0x004 | 0x200); // Select + L, R missing: AND mode wants all three
+        for _ in 0..3 {
+            g.run_frame();
+        }
+        assert_eq!(g.cpu.r[5], 0, "two of the three keys do not wake it");
+        g.set_keys(0x004 | 0x100 | 0x200);
+        g.run_frame();
+        assert_eq!(
+            g.cpu.r[5], 1,
+            "Select+L+R wake it although KEYCNT bit 14 is clear"
+        );
+        assert!(!g.bus.stopped);
+    }
+
+    #[test]
+    fn halt_still_wakes_on_any_enabled_interrupt_request_and_stop_ignores_them() {
+        let mut g = stop_machine();
+        g.bus.write16(0x0400_0200, 0x1000); // IE: keypad
+        g.bus.write16(0x0400_0132, 0xC004); // KEYCNT: interrupt enabled, OR, Select
+        g.set_keys(0x004); // the request is raised
+        g.bus.write8(0x0400_0301, 0x00); // HALTCNT bit 7 clear: Halt
+        assert!(!g.bus.stopped && g.bus.irq_wake());
+        g.bus.write16(0x0400_0132, 0xC304); // now AND of Select+R+L: not held
+        g.bus.write8(0x0400_0301, 0x80); // Stop
+        assert!(g.bus.stopped);
+        assert!(
+            !g.bus.irq_wake(),
+            "the old keypad request is not a wake-up from Stop"
+        );
+    }
+
     #[test]
     fn work_ram_read_log_marks_bytes_and_fork_is_independent() {
         let mut g = Gba::new(rom(&[0xEAFF_FFFE]), None);
