@@ -86,6 +86,10 @@ pub struct Bus {
     pub unmapped_reads: u64,
     /// Debug: one flag per work-RAM byte read since the log was enabled (EWRAM then IWRAM), see `Gba::enable_ram_read_log`.
     pub ram_reads: Option<Box<[bool]>>,
+    /// Work-RAM window that holds recompiled code (`watch_code`): writes into it set `code_dirty`.
+    code_lo: u32,
+    code_len: u32,
+    code_dirty: bool,
 }
 
 impl Bus {
@@ -131,7 +135,50 @@ impl Bus {
             io_misc: [0; 0x400],
             unmapped_reads: 0,
             ram_reads: None,
+            code_lo: 0,
+            code_len: 0,
+            code_dirty: true,
         }
+    }
+
+    /// Watch the internal work RAM `lo..hi` (bus addresses) for writes: they set the flag `take_code_dirty` reads.
+    pub fn watch_code(&mut self, lo: u32, hi: u32) {
+        self.code_lo = lo;
+        self.code_len = hi.saturating_sub(lo);
+        self.code_dirty = true;
+    }
+
+    /// Whether a watched window was written (or the watch was set) since the last call; clears the flag.
+    #[inline]
+    pub fn take_code_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.code_dirty)
+    }
+
+    /// FNV-1a 64 of IWRAM bytes `start..start + len` (bus addresses).
+    pub fn iwram_hash(&self, start: u32, len: u32) -> u64 {
+        let o = (start & 0x7FFF) as usize;
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in &self.iwram[o..(o + len as usize).min(0x8000)] {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    #[inline(always)]
+    fn note_code_write(&mut self, a: u32) {
+        if a.wrapping_sub(self.code_lo) < self.code_len {
+            self.code_dirty = true;
+        }
+    }
+
+    pub fn rom_bytes(&self) -> &[u8] {
+        &self.rom
+    }
+
+    /// Internal work RAM as it is now.
+    pub fn iwram_bytes(&self) -> &[u8] {
+        &self.iwram[..]
     }
 
     pub fn rom_len(&self) -> usize {
@@ -353,7 +400,10 @@ impl Bus {
     pub fn write8(&mut self, a: u32, v: u8) {
         match a >> 24 {
             2 => self.ewram[(a & 0x3FFFF) as usize] = v,
-            3 => self.iwram[(a & 0x7FFF) as usize] = v,
+            3 => {
+                self.note_code_write(0x0300_0000 | (a & 0x7FFF));
+                self.iwram[(a & 0x7FFF) as usize] = v;
+            }
             4 => self.io_write8(a & 0x3FF, v),
             5 => {
                 let o = (a & 0x3FE) as usize;
@@ -390,6 +440,7 @@ impl Bus {
                 self.ewram[o + 1] = b[1];
             }
             3 => {
+                self.note_code_write(0x0300_0000 | (a & 0x7FFF));
                 let o = (a & 0x7FFF) as usize;
                 self.iwram[o] = b[0];
                 self.iwram[o + 1] = b[1];

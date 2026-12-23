@@ -31,11 +31,21 @@ pub struct Options {
     /// Keep only blocks whose entry (`pc`, bit 0 = Thumb) is in this set (coverage-driven lifting, see
     /// [`parse_coverage`]); `None` keeps every discovered block.
     pub only: Option<HashSet<u32>>,
+    /// GBA: routines the game copies from the ROM to internal RAM (see [`parse_ram_windows`]); lifted with the window hash as key.
+    pub ram_windows: Vec<RamWindowSpec>,
+}
+
+/// A routine the GBA game copies from `rom_addr` (cartridge space) to `addr` (internal work RAM), `len` bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamWindowSpec {
+    pub addr: u32,
+    pub len: u32,
+    pub rom_addr: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_blocks: None, heuristics: true, blocks_per_file: 600, overlays: true, arm7: true, only: None }
+        Options { max_blocks: None, heuristics: true, blocks_per_file: 600, overlays: true, arm7: true, only: None, ram_windows: Vec::new() }
     }
 }
 
@@ -50,12 +60,15 @@ pub struct Target {
     /// Between two instructions of a block, return when the machine would leave its interpreter loop or take an interrupt
     /// (`Mem::must_yield`), so lifted and interpreted runs are exact to the instruction (GBA).
     pub yield_checks: bool,
+    /// Extra items of `impl Provider for Lifted` and of the root file (GBA: the RAM windows).
+    pub gba_windows: bool,
 }
 
 impl Target {
     pub const NDS: Target = Target {
         charge_taken: false,
         yield_checks: false,
+        gba_windows: false,
         bus: "nds::bus::Bus",
         block_fn: "nds::BlockFn",
         provider_impl: "
@@ -80,6 +93,7 @@ impl nds::CodeProvider for Lifted {
     pub const GBA: Target = Target {
         charge_taken: true,
         yield_checks: true,
+        gba_windows: true,
         bus: "gba::Bus",
         block_fn: "gba::BlockFn",
         provider_impl: "
@@ -95,6 +109,9 @@ impl gba::CodeProvider for Lifted {
         let f = lookup(true, pc, page_hash);
         slot.set((key, f));
         f
+    }
+    fn ram_windows(&self) -> &[gba::RamWindow] {
+        RAM_WINDOWS
     }
 }
 ",
@@ -117,6 +134,8 @@ pub struct Src {
     /// Bytes memory holds at `base` at run time when they extend beyond `code` (page-hash context:
     /// e.g. the autoload data that follows the static part); empty = `code`.
     pub ctx: Vec<u8>,
+    /// A routine copied to RAM at run time: its blocks are keyed by the hash of all of `code` (the window the machine hashes).
+    pub ram_window: bool,
 }
 
 impl Src {
@@ -173,6 +192,7 @@ pub fn sources(rom: &Rom, opts: &Options) -> Vec<Src> {
         spec_entries: vec![],
         alt_pages: alt,
         ctx: rom.arm9.data.clone(),
+        ram_window: false,
     });
     if opts.arm7 {
         // The static part is whatever precedes the autoload data (copied to WRAM / top of main RAM).
@@ -197,6 +217,7 @@ pub fn sources(rom: &Rom, opts: &Options) -> Vec<Src> {
             spec_entries: vec![],
             alt_pages: vec![],
             ctx: rom.arm7.data.clone(),
+            ram_window: false,
         });
         for al in autos {
             v.push(Src {
@@ -209,6 +230,7 @@ pub fn sources(rom: &Rom, opts: &Options) -> Vec<Src> {
                 spec_entries: vec![al.addr],
                 alt_pages: vec![],
                 ctx: Vec::new(),
+                ram_window: false,
             });
         }
     }
@@ -238,6 +260,7 @@ pub fn sources(rom: &Rom, opts: &Options) -> Vec<Src> {
                     spec_entries: vec![o.ram_addr],
                     alt_pages: vec![],
                     ctx: Vec::new(),
+                    ram_window: false,
                 });
             }
         }
@@ -391,10 +414,10 @@ fn lift_all(srcs: &[Src], opts: &Options, report: &mut Report) -> Vec<Item> {
         for b in blocks {
             let page = b.insns[0].addr & !(PAGE - 1);
             // Pages that begin before the image hold bytes of unknown neighbours at runtime.
-            if page < s.base {
+            if page < s.base && !s.ram_window {
                 continue;
             }
-            let hash = *hashes.entry(page).or_insert_with(|| s.page_hash(page));
+            let hash = if s.ram_window { fnv1a64(&s.code) } else { *hashes.entry(page).or_insert_with(|| s.page_hash(page)) };
             if !seen.insert((s.cpu7, b.pc, hash)) {
                 continue;
             }
@@ -427,7 +450,7 @@ pub fn parse_coverage(text: &str) -> Result<HashSet<u32>, String> {
     let mut set = HashSet::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap().trim();
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with("ram ") {
             continue;
         }
         let bad = || format!("coverage line {}: want `start end a|t`", n + 1);
@@ -450,12 +473,13 @@ pub fn parse_coverage(text: &str) -> Result<HashSet<u32>, String> {
 
 /// Lift a Game Boy Advance cartridge image (ROM code at 0x08000000, entry point 0x08000000).
 pub fn generate_gba(rom: &[u8], out_dir: &Path, opts: &Options) -> io::Result<Report> {
-    generate_srcs(gba_sources(rom), out_dir, opts, &Target::GBA)
+    generate_srcs(gba_sources(rom, opts), out_dir, opts, &Target::GBA)
 }
 
-/// The cartridge as one ARMv4T image. Runtime code copied to RAM is not lifted: it runs on the interpreter.
-pub fn gba_sources(rom: &[u8]) -> Vec<Src> {
-    vec![Src {
+/// The cartridge as one ARMv4T image, plus one image per RAM window of `opts` (the routine as it sits in the ROM, at its
+/// RAM address; the covered instruction addresses inside it are its entry points).
+pub fn gba_sources(rom: &[u8], opts: &Options) -> Vec<Src> {
+    let mut v = vec![Src {
         cpu7: true,
         name: "gba".into(),
         base: 0x0800_0000,
@@ -465,7 +489,43 @@ pub fn gba_sources(rom: &[u8]) -> Vec<Src> {
         spec_entries: vec![],
         alt_pages: vec![],
         ctx: Vec::new(),
-    }]
+        ram_window: false,
+    }];
+    for w in &opts.ram_windows {
+        let o = (w.rom_addr & 0x01FF_FFFF) as usize;
+        let Some(code) = rom.get(o..o + w.len as usize) else { continue };
+        let entries = opts.only.iter().flatten().copied().filter(|e| (e & !1).wrapping_sub(w.addr) < w.len).collect();
+        v.push(Src {
+            cpu7: true,
+            name: format!("ram{:08x}", w.addr),
+            base: w.addr,
+            code: code.to_vec(),
+            bss: 0,
+            entries,
+            spec_entries: vec![],
+            alt_pages: vec![],
+            ctx: Vec::new(),
+            ram_window: true,
+        });
+    }
+    v
+}
+
+/// The `ram ADDR LEN ROMADDR` lines of a GBA coverage file (`gba::Gba::coverage_text`; hex): routines copied from the ROM
+/// into internal work RAM. [`parse_coverage`] ignores them.
+pub fn parse_ram_windows(text: &str) -> Result<Vec<RamWindowSpec>, String> {
+    let mut v = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap().trim();
+        let Some(rest) = line.strip_prefix("ram ") else { continue };
+        let bad = || format!("coverage line {}: want `ram ADDR LEN ROMADDR`", n + 1);
+        let nums: Vec<u32> = rest.split_whitespace().map(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).map_err(|_| bad())).collect::<Result<_, _>>()?;
+        match nums[..] {
+            [addr, len, rom_addr] if addr >> 24 == 3 && rom_addr >> 24 == 8 && len > 0 => v.push(RamWindowSpec { addr, len, rom_addr }),
+            _ => return Err(bad()),
+        }
+    }
+    Ok(v)
 }
 
 fn generate_srcs(srcs: Vec<Src>, out_dir: &Path, opts: &Options, target: &Target) -> io::Result<Report> {
@@ -660,6 +720,14 @@ impl Default for Lifted {
 }
 ",
     );
+    if target.gba_windows {
+        let ws: Vec<&Src> = srcs.iter().filter(|s| s.ram_window).collect();
+        let _ = writeln!(top, "static RAM_WINDOWS: &[gba::RamWindow] = &[");
+        for w in ws {
+            let _ = writeln!(top, "gba::RamWindow {{ start: {:#x}, len: {:#x}, hash: {:#x} }},", w.base, w.code.len(), fnv1a64(&w.code));
+        }
+        top.push_str("];\n");
+    }
     top.push_str(target.provider_impl);
     std::fs::write(out_dir.join("lifted.rs"), &top)?;
     report.files = chunks.len() + 2;
@@ -713,6 +781,31 @@ mod tests {
         assert_eq!(generate_gba(&rom, &dir, &o).unwrap().blocks, 0);
         o.only = Some(parse_coverage("08000000 08000004 a").unwrap());
         assert_eq!(generate_gba(&rom, &dir, &o).unwrap().blocks, all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ram_windows_parse_and_lift_the_rom_copy_under_the_window_hash() {
+        let text = "08000000 08000004 a\n03000000 03000004 a\nram 03000000 8 08000100 # copied by the game\n";
+        assert_eq!(parse_ram_windows(text).unwrap(), vec![RamWindowSpec { addr: 0x0300_0000, len: 8, rom_addr: 0x0800_0100 }]);
+        assert!(parse_coverage(text).unwrap().contains(&0x0300_0000), "RAM runs are covered addresses, the ram line is not an error");
+        assert!(parse_ram_windows("ram 08000000 8 08000100").is_err() && parse_ram_windows("ram 03000000 8").is_err());
+        // ROM at 0x100 holds the routine `mov r0,#1 ; b .`; the game copies it to 0x03000000
+        let mut rom = vec![0u8; 0x2000];
+        for (i, w) in [0xE3A0_0001u32, 0xEAFF_FFFE].iter().enumerate() {
+            rom[0x100 + 4 * i..0x104 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        let dir = std::env::temp_dir().join(format!("nds-lift-ram-{}", std::process::id()));
+        let mut o = Options::default();
+        o.only = Some(parse_coverage(text).unwrap());
+        o.ram_windows = parse_ram_windows(text).unwrap();
+        let blocks = generate_gba(&rom, &dir, &o).unwrap().blocks;
+        let lifted = std::fs::read_to_string(dir.join("lifted.rs")).unwrap();
+        let hash = fnv1a64(&rom[0x100..0x108]);
+        assert!(blocks >= 1, "the RAM block is lifted");
+        assert!(lifted.contains(&format!("gba::RamWindow {{ start: 0x3000000, len: 0x8, hash: {hash:#x} }}")), "{lifted}");
+        let chunk = std::fs::read_to_string(dir.join("chunk_000.rs")).unwrap();
+        assert!(chunk.contains(&format!("(0x3000000,{hash:#x},")), "block keyed by the window hash: {chunk}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
