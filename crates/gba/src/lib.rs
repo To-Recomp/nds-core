@@ -33,6 +33,21 @@ pub type BlockFn = fn(&mut Cpu, &mut Bus) -> u32;
 /// dump the code was generated from. A different dump misses every key and runs on the interpreter.
 pub trait CodeProvider {
     fn find(&self, pc: u32, page_hash: u64) -> Option<BlockFn>;
+
+    /// Routines the game copies from the ROM into internal work RAM: code at `start..start + len` whose FNV-1a 64 is
+    /// `hash` is looked up with that hash as the `page_hash` of [`CodeProvider::find`]. The machine hashes the window
+    /// again after every write into it, so changed code simply runs on the interpreter.
+    fn ram_windows(&self) -> &[RamWindow] {
+        &[]
+    }
+}
+
+/// See [`CodeProvider::ram_windows`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamWindow {
+    pub start: u32,
+    pub len: u32,
+    pub hash: u64,
 }
 
 /// How the CPU time was spent: in recompiled blocks or on the interpreter (bus cycles; the CPU runs 2 per
@@ -55,11 +70,20 @@ impl RunStats {
     }
 }
 
+/// See [`Gba::snapshot`].
+#[derive(Clone)]
+pub struct Snapshot {
+    bus: Bus,
+    cpu: Cpu,
+}
+
 pub struct Gba {
     pub bus: Bus,
     pub cpu: Cpu,
     provider: Option<Box<dyn CodeProvider>>,
     page_hashes: Vec<Option<u64>>,
+    /// The provider's RAM windows with whether the work RAM holds the lifted bytes right now.
+    ram_windows: Vec<(RamWindow, bool)>,
     verify: Option<Verify>,
     coverage: Option<Coverage>,
     pub stats: RunStats,
@@ -67,9 +91,11 @@ pub struct Gba {
     pub slice_log: Option<String>,
 }
 
-/// Executed ROM instruction starts (ARM and Thumb, one bit per halfword each), recorded by the interpreter.
+/// Executed instruction starts (ARM and Thumb, one bit per halfword each), recorded by the interpreter: cartridge ROM
+/// and internal work RAM (code the game copied there).
 struct Coverage {
     bits: [Vec<u64>; 2],
+    iwram: [Vec<u64>; 2],
 }
 
 /// Differential check of recompiled blocks: every `every`-th block also runs on the interpreter from the same state
@@ -89,7 +115,7 @@ impl Gba {
         let mut cpu = Cpu::new_gba();
         cpu.set_entry(0x0800_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
         let pages = bus.rom_len().div_ceil(4096);
-        Gba { bus, cpu, provider: None, page_hashes: vec![None; pages], verify: None, coverage: None, stats: RunStats::default(), slice_log: None }
+        Gba { bus, cpu, provider: None, page_hashes: vec![None; pages], ram_windows: Vec::new(), verify: None, coverage: None, stats: RunStats::default(), slice_log: None }
     }
 
     /// Enable block verification (see [`Verify`]); needs a code provider.
@@ -101,17 +127,19 @@ impl Gba {
     /// recorded, so use it with `--interp` (no code provider).
     pub fn enable_coverage(&mut self) {
         let words = (self.bus.rom_len().div_ceil(2)).div_ceil(64);
-        self.coverage = Some(Coverage { bits: [vec![0; words], vec![0; words]] });
+        self.coverage = Some(Coverage { bits: [vec![0; words], vec![0; words]], iwram: [vec![0; 0x4000 / 64], vec![0; 0x4000 / 64]] });
     }
 
     /// The recorded coverage as `start end a|t` lines (hex, inclusive, one line per run of consecutive instructions),
-    /// the input of `nds_lift::gen::parse_coverage`. Empty when coverage is off.
+    /// the input of `nds_lift::gen::parse_coverage`: ROM runs, then internal-RAM runs, then one `ram ADDR LEN ROMADDR`
+    /// line per routine found in IWRAM that is a copy of ROM bytes (see `nds_lift::gen::parse_ram_windows`).
+    /// Empty when coverage is off.
     pub fn coverage_text(&self) -> String {
         use std::fmt::Write;
         let mut s = String::new();
         let Some(c) = &self.coverage else { return s };
-        for (m, step) in [(0usize, 4u32), (1, 2)] {
-            let bits = &c.bits[m];
+        let runs = |bits: &[u64], base: u32, m: usize, s: &mut String| {
+            let step = if m == 0 { 4u32 } else { 2 };
             let n = bits.len() * 64;
             let get = |i: usize| bits[i / 64] >> (i % 64) & 1 != 0;
             let mut i = 0;
@@ -126,8 +154,49 @@ impl Gba {
                 while end + adv < n && get(end + adv) {
                     end += adv;
                 }
-                let _ = writeln!(s, "{:08x} {:08x} {}", 0x0800_0000 + 2 * start as u32, 0x0800_0000 + 2 * end as u32, if m == 0 { 'a' } else { 't' });
+                let _ = writeln!(s, "{:08x} {:08x} {}", base + 2 * start as u32, base + 2 * end as u32, if m == 0 { 'a' } else { 't' });
                 i = end + adv;
+            }
+        };
+        for m in 0..2 {
+            runs(&c.bits[m], 0x0800_0000, m, &mut s);
+        }
+        for m in 0..2 {
+            runs(&c.iwram[m], 0x0300_0000, m, &mut s);
+        }
+        // IWRAM routines: clusters of executed instructions (gaps below 64 bytes merge), extended over the literal pool
+        // behind them while the bytes still equal the ROM copy they were found in.
+        let (rom, iw) = (self.bus.rom_bytes(), self.bus.iwram_bytes());
+        let mut executed: Vec<u32> = Vec::new();
+        for m in 0..2 {
+            for (w, &bits) in c.iwram[m].iter().enumerate() {
+                for b in 0..64 {
+                    if bits >> b & 1 != 0 {
+                        executed.push(((w * 64 + b) * 2) as u32);
+                    }
+                }
+            }
+        }
+        executed.sort_unstable();
+        executed.dedup();
+        let mut i = 0;
+        while i < executed.len() {
+            let lo = executed[i] & !3;
+            let mut hi = executed[i] + 4;
+            while i + 1 < executed.len() && executed[i + 1] < hi + 64 {
+                i += 1;
+                hi = hi.max(executed[i] + 4);
+            }
+            i += 1;
+            let (lo, mut hi) = (lo as usize, (hi as usize + 3 & !3).min(0x8000));
+            if let Some(src) = (0..rom.len().saturating_sub(hi - lo)).step_by(4).find(|&o| rom[o..o + (hi - lo)] == iw[lo..hi]) {
+                let mut n = 0;
+                while n < 64 && hi < 0x8000 && src + (hi - lo) < rom.len() && rom[src + (hi - lo)] == iw[hi] {
+                    hi += 1;
+                    n += 1;
+                }
+                hi = lo + (hi - lo & !3);
+                let _ = writeln!(s, "ram {:08x} {:x} {:08x}", 0x0300_0000 + lo, hi - lo, 0x0800_0000 + src);
             }
         }
         s
@@ -159,7 +228,18 @@ impl Gba {
     /// An interpreter-only machine around an existing CPU and bus state (a [`Gba::fork`] that can cross threads).
     pub fn from_state(bus: Bus, cpu: Cpu) -> Gba {
         let pages = bus.rom_len().div_ceil(4096);
-        Gba { bus, cpu, provider: None, page_hashes: vec![None; pages], verify: None, coverage: None, stats: RunStats::default(), slice_log: None }
+        Gba { bus, cpu, provider: None, page_hashes: vec![None; pages], ram_windows: Vec::new(), verify: None, coverage: None, stats: RunStats::default(), slice_log: None }
+    }
+
+    /// The whole machine state (CPU, bus, devices) to come back to with [`Gba::restore`]; the code provider and the
+    /// run statistics stay as they are.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot { bus: self.bus.clone(), cpu: self.cpu.clone() }
+    }
+
+    pub fn restore(&mut self, s: &Snapshot) {
+        self.bus = s.bus.clone();
+        self.cpu = s.cpu.clone();
     }
 
     pub fn verify_report(&self) -> Option<&Verify> {
@@ -167,6 +247,10 @@ impl Gba {
     }
 
     pub fn set_code_provider(&mut self, p: Box<dyn CodeProvider>) {
+        self.ram_windows = p.ram_windows().iter().map(|w| (*w, false)).collect();
+        let lo = self.ram_windows.iter().map(|w| w.0.start).min().unwrap_or(0);
+        let hi = self.ram_windows.iter().map(|w| w.0.start + w.0.len).max().unwrap_or(0);
+        self.bus.watch_code(lo, hi);
         self.provider = Some(p);
     }
 
@@ -222,11 +306,22 @@ impl Gba {
             }
             let (pc, thumb) = (cpu.r[15], cpu.is_thumb());
             if let Some(p) = &self.provider {
-                if (0x0800_0000..0x0E00_0000).contains(&pc) {
+                let hash = if (0x0800_0000..0x0E00_0000).contains(&pc) {
                     let page = ((pc & 0x01FF_FFFF) >> 12) as usize;
-                    if let Some(slot) = self.page_hashes.get_mut(page) {
-                        let hash = *slot.get_or_insert_with(|| bus.rom_page_hash(page));
-                        if let Some(f) = p.find(pc | thumb as u32, hash) {
+                    self.page_hashes.get_mut(page).map(|slot| *slot.get_or_insert_with(|| bus.rom_page_hash(page)))
+                } else if pc >> 24 == 3 && !self.ram_windows.is_empty() {
+                    if bus.take_code_dirty() {
+                        for (w, ok) in self.ram_windows.iter_mut() {
+                            *ok = bus.iwram_hash(w.start, w.len) == w.hash;
+                        }
+                    }
+                    self.ram_windows.iter().find(|(w, ok)| *ok && pc.wrapping_sub(w.start) < w.len).map(|(w, _)| w.hash)
+                } else {
+                    None
+                };
+                {
+                    {
+                        if let Some(f) = hash.and_then(|h| p.find(pc | thumb as u32, h)) {
                             let reference = match self.verify.as_mut() {
                                 Some(v) => {
                                     v.blocks += 1;
@@ -256,9 +351,15 @@ impl Gba {
                 }
             }
             if let Some(c) = self.coverage.as_mut() {
-                if (0x0800_0000..0x0E00_0000).contains(&pc) {
-                    let i = ((pc & 0x01FF_FFFF) >> 1) as usize;
-                    if let Some(w) = c.bits[thumb as usize].get_mut(i / 64) {
+                let rec = if (0x0800_0000..0x0E00_0000).contains(&pc) {
+                    Some((&mut c.bits, ((pc & 0x01FF_FFFF) >> 1) as usize))
+                } else if pc >> 24 == 3 {
+                    Some((&mut c.iwram, ((pc & 0x7FFF) >> 1) as usize))
+                } else {
+                    None
+                };
+                if let Some((bits, i)) = rec {
+                    if let Some(w) = bits[thumb as usize].get_mut(i / 64) {
                         *w |= 1 << (i % 64);
                     }
                 }
@@ -334,6 +435,64 @@ mod tests {
         g.enable_coverage();
         g.run_frame();
         assert_eq!(g.coverage_text(), "08000000 08000008 a\n");
+    }
+
+    /// Recompiled code in a RAM window: `mov r0,#1` becomes `r0 = 0x77` while the window holds the bytes it was lifted from.
+    struct RamLift;
+    fn ram_block(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
+        cpu.r[0] = 0x77;
+        bus.cycles += 2;
+        0x0300_0004
+    }
+    impl CodeProvider for RamLift {
+        fn find(&self, pc: u32, hash: u64) -> Option<BlockFn> {
+            (pc == 0x0300_0000 && hash == RamLift::HASH).then_some(ram_block as BlockFn)
+        }
+        fn ram_windows(&self) -> &[RamWindow] {
+            &[RamWindow { start: 0x0300_0000, len: 8, hash: RamLift::HASH }]
+        }
+    }
+    impl RamLift {
+        /// FNV-1a 64 of `E3A00001 EAFFFFFE` (little-endian bytes).
+        const HASH: u64 = {
+            let b = [0x01, 0x00, 0xA0, 0xE3, 0xFE, 0xFF, 0xFF, 0xEA];
+            let (mut h, mut i) = (0xcbf2_9ce4_8422_2325u64, 0);
+            while i < b.len() {
+                h = (h ^ b[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                i += 1;
+            }
+            h
+        };
+    }
+
+    fn ram_machine(first_word: u32) -> Gba {
+        let mut g = Gba::new(rom(&[0xEAFF_FFFE]), None);
+        g.set_code_provider(Box::new(RamLift));
+        g.bus.write32(0x0300_0000, first_word);
+        g.bus.write32(0x0300_0004, 0xEAFF_FFFE);
+        g.cpu.set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
+        g
+    }
+
+    #[test]
+    fn ram_window_code_runs_recompiled_only_while_the_bytes_are_the_ones_it_was_lifted_from() {
+        let mut g = ram_machine(0xE3A0_0001);
+        g.run_frame();
+        assert_eq!(g.cpu.r[0], 0x77, "window holds the lifted bytes: recompiled block ran");
+        assert_eq!(g.stats.lifted_blocks, 1);
+        let mut other = ram_machine(0xE3A0_0002); // mov r0,#2: a different routine at the same address
+        other.run_frame();
+        assert_eq!(other.cpu.r[0], 2, "other bytes: interpreter");
+        assert_eq!(other.stats.lifted_blocks, 0);
+        // the game rewrites the window (a store, as a DMA would): the next entry runs the new code, then the old again
+        g.bus.write16(0x0300_0000, 3);
+        g.cpu.set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
+        g.run_frame();
+        assert_eq!(g.cpu.r[0], 3, "rewritten window is not recompiled code any more");
+        g.bus.write16(0x0300_0000, 1);
+        g.cpu.set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
+        g.run_frame();
+        assert_eq!(g.cpu.r[0], 0x77, "restored bytes: recompiled again");
     }
 
     #[test]

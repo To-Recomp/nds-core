@@ -2,9 +2,11 @@
 pub mod headless;
 pub mod input;
 pub mod pad;
+pub mod repl;
 pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts};
+pub use repl::run_repl;
 pub use input::{Poke, Script};
 pub use windowed::{run_windowed, WindowOpts};
 

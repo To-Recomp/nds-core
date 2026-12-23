@@ -1,10 +1,11 @@
-use gba_frontend::{run_headless, run_windowed, HeadlessOpts, Poke, Script, WindowOpts};
+use gba_frontend::{run_headless, run_repl, run_windowed, HeadlessOpts, Poke, Script, WindowOpts};
 use nds_frontend::save::{load_save, save_path_for};
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: gba-run <rom.gba> [--headless] [--frames N] [--dump-every K] [--dump-from N] \
 [--dump-dir DIR] [--script FILE] [--wav FILE] [--stats] [--no-audio] [--scale N] [--fullscreen] [--window] [--speed X] [--save FILE] [--coverage FILE] [--hash-log FILE] [--slice-log FILE] \
-[--poke FRAME:ADDR:VAL]...\n\
+[--poke FRAME:ADDR:VAL]... [--repl]\n\
+--repl: commands on stdin (see gba-frontend/src/repl.rs), replies on stdout.\n\
 Headless and scripted runs touch a save only when --save names one; windowed play keeps <rom>.sav.\n\
 --window opens the window even with --script/--frames/--wav/--poke: the script replaces keyboard and pad, --frames closes the window,\n\
 --wav records what is sent to the sound device. Window: F11 or Alt+Enter toggles fullscreen, Tab held = 4x speed; --speed X sets the speed (1 = real time, 0 = unlimited, no sound).";
@@ -25,10 +26,12 @@ fn real_main() -> Result<(), String> {
     let mut save: Option<PathBuf> = None;
     let mut frames_given = false;
     let mut window = false;
+    let mut repl = false;
     while let Some(a) = args.next() {
         let mut val = |n: &str| args.next().ok_or(format!("{n} needs a value\n{USAGE}"));
         match a.as_str() {
             "--headless" => headless = true,
+            "--repl" => repl = true,
             "--window" => window = true,
             "--fullscreen" => w.fullscreen = true,
             "--speed" => w.speed = val("--speed")?.parse().ok().filter(|s: &f64| *s >= 0.0 && s.is_finite()).ok_or("bad --speed")?,
@@ -70,12 +73,15 @@ fn real_main() -> Result<(), String> {
     }
     let data = std::fs::read(&rom).map_err(|e| format!("{}: {e}", rom.display()))?;
     // Headless and scripted runs are tests: they touch a save only when `--save` names one.
-    let test_run = headless || (window && (h.script.is_some() || !h.pokes.is_empty()));
+    let test_run = headless || repl || (window && (h.script.is_some() || !h.pokes.is_empty()));
     let save_path = match (save, test_run) {
         (Some(p), _) => Some(p),
         (None, false) => Some(save_path_for(&rom)),
         (None, true) => None,
     };
+    if repl {
+        return run_repl(&|save| gba::Gba::new(data.clone(), save), save_path.as_deref().and_then(load_save));
+    }
     let gba = gba::Gba::new(data, save_path.as_deref().and_then(load_save));
     if headless {
         h.save_path = save_path;

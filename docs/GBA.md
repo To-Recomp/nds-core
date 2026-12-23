@@ -55,3 +55,11 @@ Halt (02): `halted = true`. The machine wakes the CPU when `IE & IF != 0` (regar
 
 ## `gba` (the machine; owner: lead)
 `Gba::new(rom, save) -> Gba`, `run_frame()`, `frame() -> &[u32]` (240x160), `set_keys(mask)` (bit set = pressed, hardware order A,B,Select,Start,Right,Left,Up,Down,R,L), `drain_audio(&mut Vec<i16>)`, `save_data() -> Option<&[u8]>`, `set_code_provider(..)` later.
+
+### Code the game copies into IWRAM
+
+`CodeProvider::ram_windows()` lists routines the game copies from the cartridge into internal work RAM (`RamWindow { start, len, hash }`, `hash` = FNV-1a 64 of the bytes). The machine hashes a window when it is first entered and again after any store into it (`Bus::watch_code`: every IWRAM write compares its address with the watched range and sets a flag; DMA writes go through the same paths), and looks blocks up with the window hash as the `page_hash` while the RAM holds exactly the lifted bytes; any other content runs on the interpreter. `nds-lift` takes the windows from `ram ADDR LEN ROMADDR` lines of the coverage file (`gen::parse_ram_windows`, `Options::ram_windows`), reads the routine from the ROM at `ROMADDR`, lifts it at `ADDR` with the covered instruction addresses as entry points, and keys its blocks by the hash of the whole window. `Gba::coverage_text` records IWRAM execution as well and writes the `ram` lines (a cluster of executed IWRAM instructions, extended over its literal pool, that is found byte for byte in the ROM).
+
+### Sessions
+
+`Gba::snapshot()` / `restore()` keep the whole machine (CPU, bus, devices) in memory. `gba_frontend::run_repl` (`--repl` of `gba-run` and of the game players) reads commands from stdin (`run N [KEYS]`, `shot`, `peek`, `poke`, `regs`, `snap`, `restore`, `wav`, `save`, `reset`, `stats`, `quit`; see `crates/gba-frontend/src/repl.rs`) and answers on stdout: a scripted or interactive play session with cheats, pictures, audio and power cycles, driven by the game repositories' `tools/gba_session.py`.
