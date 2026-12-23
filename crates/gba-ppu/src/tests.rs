@@ -8,7 +8,11 @@ struct Mem {
 
 impl Mem {
     fn new() -> Self {
-        let mut m = Mem { vram: vec![0; 0x18000], pal: vec![0; 0x400], oam: vec![0; 0x400] };
+        let mut m = Mem {
+            vram: vec![0; 0x18000],
+            pal: vec![0; 0x400],
+            oam: vec![0; 0x400],
+        };
         for i in 0..128 {
             m.oam[i * 8 + 1] = 0x02; // attr0 bit 9: disabled
         }
@@ -74,7 +78,7 @@ fn text_bg_flips_scroll_wrap_and_backdrop() {
     m.pal(2, GREEN);
     // tile 1: row 0 = idx1 on left pixel, idx2 on right pixel (low nibble = left)
     m.vram[0x4000 + 32] = 0x21; // px0 = 1, px1 = 2
-    // map at block 0: entry (0,0) = tile 1; entry (1,0) = tile 1 hflip
+                                // map at block 0: entry (0,0) = tile 1; entry (1,0) = tile 1 hflip
     m.v16(0, 1);
     m.v16(2, 1 | 0x400);
     // entry (0,1) = tile 1 vflip, row 7 of that tile when y=8..: tile row 7 -> vflipped row 0
@@ -86,7 +90,7 @@ fn text_bg_flips_scroll_wrap_and_backdrop() {
     assert_eq!(l[0], rgb(RED));
     assert_eq!(l[1], rgb(GREEN));
     assert_eq!(l[2], rgb(BLUE)); // transparent -> backdrop
-    // vflip: line 15 is row 7 -> source row 0
+                                 // vflip: line 15 is row 7 -> source row 0
     let l15 = line(&mut p, &m, 15);
     assert_eq!(l15[0], rgb(RED));
     assert_eq!(l15[1], rgb(GREEN));
@@ -182,7 +186,7 @@ fn affine_bg_identity_wrap_and_rotation() {
     assert_eq!(l[7], rgb(RED));
     assert_eq!(l[8], rgb(GREEN));
     assert_eq!(l[128], rgb(BLUE)); // beyond, no wrap
-    // line 8 -> map row 1 (reference advanced by PD each line)
+                                   // line 8 -> map row 1 (reference advanced by PD each line)
     for y in 0..8 {
         line(&mut p, &m, y);
     }
@@ -197,7 +201,7 @@ fn affine_bg_identity_wrap_and_rotation() {
     p.start_frame();
     assert_eq!(line(&mut p, &m, 0)[128], rgb(RED));
     assert_eq!(line(&mut p, &m, 0)[136], rgb(GREEN));
-    // rotation by 90 degrees: PA=0, PC=1.0 (y' = x), PB=-1.0.. use x' = -y? choose PA=0,PB=0x100? 
+    // rotation by 90 degrees: PA=0, PC=1.0 (y' = x), PB=-1.0.. use x' = -y? choose PA=0,PB=0x100?
     // texel(x,y_line): X = pa*x + pb*line, Y = pc*x + pd*line. pa=0,pc=1,pb=1,pd=0 => transpose.
     p.write_reg(0x20, 0);
     p.write_reg(0x22, 0x100);
@@ -385,7 +389,7 @@ fn windows() {
     let mut p = Ppu::new();
     p.write_reg(0x08, 1 << 2 | 1); // BG0 pri 1
     p.write_reg(0x0A, 1 << 2 | 1 << 8); // BG1 pri 1 behind
-    // WIN0 x 10..20, y 0..5: show BG1 only inside; outside shows BG0 only.
+                                        // WIN0 x 10..20, y 0..5: show BG1 only inside; outside shows BG0 only.
     p.write_reg(0, 0x0300 | 0x2000);
     p.write_reg(0x40, 10 << 8 | 20);
     p.write_reg(0x44, 0 << 8 | 5);

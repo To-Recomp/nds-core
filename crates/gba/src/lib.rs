@@ -66,7 +66,11 @@ impl RunStats {
     /// Share of the executed CPU cycles that ran as recompiled code (0.0 when nothing ran).
     pub fn lifted_share(&self) -> f64 {
         let total = self.lifted_cycles + self.interp_cycles;
-        if total == 0 { 0.0 } else { self.lifted_cycles as f64 / total as f64 }
+        if total == 0 {
+            0.0
+        } else {
+            self.lifted_cycles as f64 / total as f64
+        }
     }
 }
 
@@ -115,19 +119,37 @@ impl Gba {
         let mut cpu = Cpu::new_gba();
         cpu.set_entry(0x0800_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
         let pages = bus.rom_len().div_ceil(4096);
-        Gba { bus, cpu, provider: None, page_hashes: vec![None; pages], ram_windows: Vec::new(), verify: None, coverage: None, stats: RunStats::default(), slice_log: None }
+        Gba {
+            bus,
+            cpu,
+            provider: None,
+            page_hashes: vec![None; pages],
+            ram_windows: Vec::new(),
+            verify: None,
+            coverage: None,
+            stats: RunStats::default(),
+            slice_log: None,
+        }
     }
 
     /// Enable block verification (see [`Verify`]); needs a code provider.
     pub fn enable_verify(&mut self, every: u64) {
-        self.verify = Some(Verify { every: every.max(1), blocks: 0, checked: 0, failures: Vec::new() });
+        self.verify = Some(Verify {
+            every: every.max(1),
+            blocks: 0,
+            checked: 0,
+            failures: Vec::new(),
+        });
     }
 
     /// Record every ROM instruction the interpreter executes (for coverage-driven lifting). Lifted code is not
     /// recorded, so use it with `--interp` (no code provider).
     pub fn enable_coverage(&mut self) {
         let words = (self.bus.rom_len().div_ceil(2)).div_ceil(64);
-        self.coverage = Some(Coverage { bits: [vec![0; words], vec![0; words]], iwram: [vec![0; 0x4000 / 64], vec![0; 0x4000 / 64]] });
+        self.coverage = Some(Coverage {
+            bits: [vec![0; words], vec![0; words]],
+            iwram: [vec![0; 0x4000 / 64], vec![0; 0x4000 / 64]],
+        });
     }
 
     /// The recorded coverage as `start end a|t` lines (hex, inclusive, one line per run of consecutive instructions),
@@ -154,7 +176,13 @@ impl Gba {
                 while end + adv < n && get(end + adv) {
                     end += adv;
                 }
-                let _ = writeln!(s, "{:08x} {:08x} {}", base + 2 * start as u32, base + 2 * end as u32, if m == 0 { 'a' } else { 't' });
+                let _ = writeln!(
+                    s,
+                    "{:08x} {:08x} {}",
+                    base + 2 * start as u32,
+                    base + 2 * end as u32,
+                    if m == 0 { 'a' } else { 't' }
+                );
                 i = end + adv;
             }
         };
@@ -189,14 +217,27 @@ impl Gba {
             }
             i += 1;
             let (lo, mut hi) = (lo as usize, (hi as usize + 3 & !3).min(0x8000));
-            if let Some(src) = (0..rom.len().saturating_sub(hi - lo)).step_by(4).find(|&o| rom[o..o + (hi - lo)] == iw[lo..hi]) {
+            if let Some(src) = (0..rom.len().saturating_sub(hi - lo))
+                .step_by(4)
+                .find(|&o| rom[o..o + (hi - lo)] == iw[lo..hi])
+            {
                 let mut n = 0;
-                while n < 64 && hi < 0x8000 && src + (hi - lo) < rom.len() && rom[src + (hi - lo)] == iw[hi] {
+                while n < 64
+                    && hi < 0x8000
+                    && src + (hi - lo) < rom.len()
+                    && rom[src + (hi - lo)] == iw[hi]
+                {
                     hi += 1;
                     n += 1;
                 }
                 hi = lo + (hi - lo & !3);
-                let _ = writeln!(s, "ram {:08x} {:x} {:08x}", 0x0300_0000 + lo, hi - lo, 0x0800_0000 + src);
+                let _ = writeln!(
+                    s,
+                    "ram {:08x} {:x} {:08x}",
+                    0x0300_0000 + lo,
+                    hi - lo,
+                    0x0800_0000 + src
+                );
             }
         }
         s
@@ -213,7 +254,13 @@ impl Gba {
             Some(l) => l
                 .iter_mut()
                 .enumerate()
-                .filter_map(|(i, f)| std::mem::take(f).then_some(if i < 0x40000 { 0x0200_0000 + i as u32 } else { 0x0300_0000 + (i - 0x40000) as u32 }))
+                .filter_map(|(i, f)| {
+                    std::mem::take(f).then_some(if i < 0x40000 {
+                        0x0200_0000 + i as u32
+                    } else {
+                        0x0300_0000 + (i - 0x40000) as u32
+                    })
+                })
                 .collect(),
             None => Vec::new(),
         }
@@ -228,13 +275,26 @@ impl Gba {
     /// An interpreter-only machine around an existing CPU and bus state (a [`Gba::fork`] that can cross threads).
     pub fn from_state(bus: Bus, cpu: Cpu) -> Gba {
         let pages = bus.rom_len().div_ceil(4096);
-        Gba { bus, cpu, provider: None, page_hashes: vec![None; pages], ram_windows: Vec::new(), verify: None, coverage: None, stats: RunStats::default(), slice_log: None }
+        Gba {
+            bus,
+            cpu,
+            provider: None,
+            page_hashes: vec![None; pages],
+            ram_windows: Vec::new(),
+            verify: None,
+            coverage: None,
+            stats: RunStats::default(),
+            slice_log: None,
+        }
     }
 
     /// The whole machine state (CPU, bus, devices) to come back to with [`Gba::restore`]; the code provider and the
     /// run statistics stay as they are.
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot { bus: self.bus.clone(), cpu: self.cpu.clone() }
+        Snapshot {
+            bus: self.bus.clone(),
+            cpu: self.cpu.clone(),
+        }
     }
 
     pub fn restore(&mut self, s: &Snapshot) {
@@ -248,8 +308,18 @@ impl Gba {
 
     pub fn set_code_provider(&mut self, p: Box<dyn CodeProvider>) {
         self.ram_windows = p.ram_windows().iter().map(|w| (*w, false)).collect();
-        let lo = self.ram_windows.iter().map(|w| w.0.start).min().unwrap_or(0);
-        let hi = self.ram_windows.iter().map(|w| w.0.start + w.0.len).max().unwrap_or(0);
+        let lo = self
+            .ram_windows
+            .iter()
+            .map(|w| w.0.start)
+            .min()
+            .unwrap_or(0);
+        let hi = self
+            .ram_windows
+            .iter()
+            .map(|w| w.0.start + w.0.len)
+            .max()
+            .unwrap_or(0);
         self.bus.watch_code(lo, hi);
         self.provider = Some(p);
     }
@@ -291,9 +361,16 @@ impl Gba {
         }
         if let Some(l) = self.slice_log.as_mut() {
             use std::fmt::Write;
-            let _ = writeln!(l, "{} {:08x} {:08x} {:08x} {:08x}", bus.cycles, cpu.r[15], cpu.cpsr, cpu.r[0], cpu.r[1]);
+            let _ = writeln!(
+                l,
+                "{} {:08x} {:08x} {:08x} {:08x}",
+                bus.cycles, cpu.r[15], cpu.cpsr, cpu.r[0], cpu.r[1]
+            );
         }
-        let slice = bus.cycles_to_event().min(bus.cycles_to_timer()).clamp(1, 256) as u64;
+        let slice = bus
+            .cycles_to_event()
+            .min(bus.cycles_to_timer())
+            .clamp(1, 256) as u64;
         let until = bus.cycles + 2 * slice;
         bus.until = until;
         if cpu.halted {
@@ -308,14 +385,19 @@ impl Gba {
             if let Some(p) = &self.provider {
                 let hash = if (0x0800_0000..0x0E00_0000).contains(&pc) {
                     let page = ((pc & 0x01FF_FFFF) >> 12) as usize;
-                    self.page_hashes.get_mut(page).map(|slot| *slot.get_or_insert_with(|| bus.rom_page_hash(page)))
+                    self.page_hashes
+                        .get_mut(page)
+                        .map(|slot| *slot.get_or_insert_with(|| bus.rom_page_hash(page)))
                 } else if pc >> 24 == 3 && !self.ram_windows.is_empty() {
                     if bus.take_code_dirty() {
                         for (w, ok) in self.ram_windows.iter_mut() {
                             *ok = bus.iwram_hash(w.start, w.len) == w.hash;
                         }
                     }
-                    self.ram_windows.iter().find(|(w, ok)| *ok && pc.wrapping_sub(w.start) < w.len).map(|(w, _)| w.hash)
+                    self.ram_windows
+                        .iter()
+                        .find(|(w, ok)| *ok && pc.wrapping_sub(w.start) < w.len)
+                        .map(|(w, _)| w.hash)
                 } else {
                     None
                 };
@@ -334,9 +416,13 @@ impl Gba {
                             cpu.block_done(next);
                             self.stats.lifted_blocks += 1;
                             self.stats.lifted_cycles += bus.cycles - c0;
-                            if let (Some((mut c2, mut b2)), Some(v)) = (reference, self.verify.as_mut()) {
+                            if let (Some((mut c2, mut b2)), Some(v)) =
+                                (reference, self.verify.as_mut())
+                            {
                                 v.checked += 1;
-                                if let Some(msg) = check_block(cpu, bus, &mut c2, &mut b2, pc | thumb as u32, next) {
+                                if let Some(msg) =
+                                    check_block(cpu, bus, &mut c2, &mut b2, pc | thumb as u32, next)
+                                {
                                     if v.failures.len() < 20 {
                                         v.failures.push(msg);
                                     }
@@ -384,7 +470,14 @@ impl Gba {
 }
 
 /// Run the interpreter on the pre-block state `(c2, b2)` until it reaches `next`, then compare with the block's result.
-fn check_block(c: &Cpu, b: &Bus, c2: &mut Cpu, b2: &mut Bus, start: u32, next: u32) -> Option<String> {
+fn check_block(
+    c: &Cpu,
+    b: &Bus,
+    c2: &mut Cpu,
+    b2: &mut Bus,
+    start: u32,
+    next: u32,
+) -> Option<String> {
     let mut trace = Vec::new();
     let c0 = b2.cycles;
     for _ in 0..256 {
@@ -397,7 +490,10 @@ fn check_block(c: &Cpu, b: &Bus, c2: &mut Cpu, b2: &mut Bus, start: u32, next: u
     }
     let mut diffs = Vec::new();
     if c2.pc_state() != next && !c2.halted {
-        diffs.push(format!("interpreter did not reach next pc {next:#x} (at {:#x})", c2.pc_state()));
+        diffs.push(format!(
+            "interpreter did not reach next pc {next:#x} (at {:#x})",
+            c2.pc_state()
+        ));
     }
     for i in 0..15 {
         if c.r[i] != c2.r[i] {
@@ -414,7 +510,14 @@ fn check_block(c: &Cpu, b: &Bus, c2: &mut Cpu, b2: &mut Bus, start: u32, next: u
         diffs.push("memory/device state differs".into());
     }
     let _ = c0;
-    (!diffs.is_empty()).then(|| format!("block {start:#010x}: {} [interp steps {}] [block total +{}]", diffs.join("; "), trace.join(" "), b.cycles.wrapping_sub(c0)))
+    (!diffs.is_empty()).then(|| {
+        format!(
+            "block {start:#010x}: {} [interp steps {}] [block total +{}]",
+            diffs.join("; "),
+            trace.join(" "),
+            b.cycles.wrapping_sub(c0)
+        )
+    })
 }
 
 #[cfg(test)]
@@ -430,7 +533,10 @@ mod tests {
     #[test]
     fn coverage_lists_executed_rom_runs_by_mode() {
         // mov r0,#1 ; add r0,r0,#1 ; b .   (never reaches the unexecuted words behind)
-        let mut g = Gba::new(rom(&[0xE3A0_0001, 0xE280_0001, 0xEAFF_FFFE, 0xE3A0_1001]), None);
+        let mut g = Gba::new(
+            rom(&[0xE3A0_0001, 0xE280_0001, 0xEAFF_FFFE, 0xE3A0_1001]),
+            None,
+        );
         assert_eq!(g.coverage_text(), "", "off by default");
         g.enable_coverage();
         g.run_frame();
@@ -449,7 +555,11 @@ mod tests {
             (pc == 0x0300_0000 && hash == RamLift::HASH).then_some(ram_block as BlockFn)
         }
         fn ram_windows(&self) -> &[RamWindow] {
-            &[RamWindow { start: 0x0300_0000, len: 8, hash: RamLift::HASH }]
+            &[RamWindow {
+                start: 0x0300_0000,
+                len: 8,
+                hash: RamLift::HASH,
+            }]
         }
     }
     impl RamLift {
@@ -470,7 +580,8 @@ mod tests {
         g.set_code_provider(Box::new(RamLift));
         g.bus.write32(0x0300_0000, first_word);
         g.bus.write32(0x0300_0004, 0xEAFF_FFFE);
-        g.cpu.set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
+        g.cpu
+            .set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
         g
     }
 
@@ -478,7 +589,10 @@ mod tests {
     fn ram_window_code_runs_recompiled_only_while_the_bytes_are_the_ones_it_was_lifted_from() {
         let mut g = ram_machine(0xE3A0_0001);
         g.run_frame();
-        assert_eq!(g.cpu.r[0], 0x77, "window holds the lifted bytes: recompiled block ran");
+        assert_eq!(
+            g.cpu.r[0], 0x77,
+            "window holds the lifted bytes: recompiled block ran"
+        );
         assert_eq!(g.stats.lifted_blocks, 1);
         let mut other = ram_machine(0xE3A0_0002); // mov r0,#2: a different routine at the same address
         other.run_frame();
@@ -486,11 +600,16 @@ mod tests {
         assert_eq!(other.stats.lifted_blocks, 0);
         // the game rewrites the window (a store, as a DMA would): the next entry runs the new code, then the old again
         g.bus.write16(0x0300_0000, 3);
-        g.cpu.set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
+        g.cpu
+            .set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
         g.run_frame();
-        assert_eq!(g.cpu.r[0], 3, "rewritten window is not recompiled code any more");
+        assert_eq!(
+            g.cpu.r[0], 3,
+            "rewritten window is not recompiled code any more"
+        );
         g.bus.write16(0x0300_0000, 1);
-        g.cpu.set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
+        g.cpu
+            .set_entry(0x0300_0000, 0x0300_7F00, 0x0300_7FA0, 0x0300_7FE0);
         g.run_frame();
         assert_eq!(g.cpu.r[0], 0x77, "restored bytes: recompiled again");
     }

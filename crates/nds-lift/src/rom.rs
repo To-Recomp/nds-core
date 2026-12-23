@@ -47,7 +47,9 @@ pub fn blz_decompress(data: &[u8]) -> Result<Vec<u8>, RomError> {
     let hdr_len = (w >> 24) as usize;
     let comp_len = (w & 0x00FF_FFFF) as usize;
     if hdr_len < 8 || hdr_len > comp_len || comp_len > n {
-        return err(format!("BLZ: bad footer (hdr {hdr_len}, comp {comp_len}, len {n})"));
+        return err(format!(
+            "BLZ: bad footer (hdr {hdr_len}, comp {comp_len}, len {n})"
+        ));
     }
     let total = n + growth;
     let mut out = vec![0u8; total];
@@ -90,7 +92,10 @@ pub fn blz_decompress(data: &[u8]) -> Result<Vec<u8>, RomError> {
         }
     }
     if dst != n - comp_len {
-        return err(format!("BLZ: output ended at {dst}, expected {}", n - comp_len));
+        return err(format!(
+            "BLZ: output ended at {dst}, expected {}",
+            n - comp_len
+        ));
     }
     Ok(out)
 }
@@ -262,7 +267,11 @@ pub fn find_legacy_autoload(bin: &[u8], ram: u32) -> Option<(usize, Vec<Autoload
                     ok = false;
                     break;
                 }
-                v.push(Autoload { addr, data: bin[off..off + size].to_vec(), bss });
+                v.push(Autoload {
+                    addr,
+                    data: bin[off..off + size].to_vec(),
+                    bss,
+                });
                 off += size;
                 a += 12;
             }
@@ -275,7 +284,13 @@ pub fn find_legacy_autoload(bin: &[u8], ram: u32) -> Option<(usize, Vec<Autoload
     None
 }
 
-fn parse_overlays(rom: &[u8], table_off: usize, table_len: usize, fat: usize, fat_len: usize) -> Result<Vec<Overlay>, RomError> {
+fn parse_overlays(
+    rom: &[u8],
+    table_off: usize,
+    table_len: usize,
+    fat: usize,
+    fat_len: usize,
+) -> Result<Vec<Overlay>, RomError> {
     let mut v = Vec::new();
     if table_len == 0 {
         return Ok(v);
@@ -305,12 +320,27 @@ fn parse_overlays(rom: &[u8], table_off: usize, table_len: usize, fat: usize, fa
         }
         let raw = &rom[start..end];
         let data = if compressed {
-            let cs = if compressed_size != 0 { (compressed_size as usize).min(raw.len()) } else { raw.len() };
+            let cs = if compressed_size != 0 {
+                (compressed_size as usize).min(raw.len())
+            } else {
+                raw.len()
+            };
             blz_decompress(&raw[..cs])?
         } else {
             raw.to_vec()
         };
-        v.push(Overlay { id, ram_addr, ram_size, bss_size, static_init_start, static_init_end, file_id, compressed_size, compressed, data });
+        v.push(Overlay {
+            id,
+            ram_addr,
+            ram_size,
+            bss_size,
+            static_init_start,
+            static_init_end,
+            file_id,
+            compressed_size,
+            compressed,
+            data,
+        });
     }
     Ok(v)
 }
@@ -320,7 +350,9 @@ impl Rom {
         if rom.len() < 0x200 {
             return err("file too small for an NDS header");
         }
-        let title = String::from_utf8_lossy(&rom[0..12]).trim_end_matches('\0').to_string();
+        let title = String::from_utf8_lossy(&rom[0..12])
+            .trim_end_matches('\0')
+            .to_string();
         let game_code = String::from_utf8_lossy(&rom[12..16]).to_string();
         let a9_off = rd32(rom, 0x20) as usize;
         let a9_entry = rd32(rom, 0x24);
@@ -360,7 +392,10 @@ impl Rom {
             if p.compressed_static_end != 0 {
                 let clen = p.compressed_static_end.wrapping_sub(a9_ram) as usize;
                 if clen > a9_raw.len() || clen < 8 {
-                    return err(format!("ARM9 compressed end {:#x} inconsistent with size {:#x}", p.compressed_static_end, a9_size));
+                    return err(format!(
+                        "ARM9 compressed end {:#x} inconsistent with size {:#x}",
+                        p.compressed_static_end, a9_size
+                    ));
                 }
                 let mut d = blz_decompress(&a9_raw[..clen])?;
                 // after decompression the start-up code clears the field
@@ -388,8 +423,20 @@ impl Rom {
         Ok(Rom {
             title,
             game_code,
-            arm9: Binary { ram_addr: a9_ram, entry: a9_entry, data: data9, stored_len: a9_size, compressed: compressed9 },
-            arm7: Binary { ram_addr: a7_ram, entry: a7_entry, data: rom[a7_off..a7_off + a7_size].to_vec(), stored_len: a7_size, compressed: false },
+            arm9: Binary {
+                ram_addr: a9_ram,
+                entry: a9_entry,
+                data: data9,
+                stored_len: a9_size,
+                compressed: compressed9,
+            },
+            arm7: Binary {
+                ram_addr: a7_ram,
+                entry: a7_entry,
+                data: rom[a7_off..a7_off + a7_size].to_vec(),
+                stored_len: a7_size,
+                compressed: false,
+            },
             params9,
             params7,
             ov9,
@@ -400,19 +447,40 @@ impl Rom {
     /// Blocks the start-up code copies to their run-time address (ITCM/DTCM on ARM9, WRAM on ARM7):
     /// `(dest address, bytes, bss size)`.
     pub fn autoloads(&self, cpu7: bool) -> Vec<Autoload> {
-        let (bin, p) = if cpu7 { (&self.arm7, &self.params7) } else { (&self.arm9, &self.params9) };
+        let (bin, p) = if cpu7 {
+            (&self.arm7, &self.params7)
+        } else {
+            (&self.arm9, &self.params9)
+        };
         let Some(p) = p else {
-            return if cpu7 { find_legacy_autoload(&bin.data, bin.ram_addr).map(|(_, v)| v).unwrap_or_default() } else { Vec::new() };
+            return if cpu7 {
+                find_legacy_autoload(&bin.data, bin.ram_addr)
+                    .map(|(_, v)| v)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         };
         let mut v = Vec::new();
-        let (mut off, mut a) = (p.autoload_start.wrapping_sub(bin.ram_addr) as usize, p.autoload_list_start.wrapping_sub(bin.ram_addr) as usize);
+        let (mut off, mut a) = (
+            p.autoload_start.wrapping_sub(bin.ram_addr) as usize,
+            p.autoload_list_start.wrapping_sub(bin.ram_addr) as usize,
+        );
         let end = p.autoload_list_end.wrapping_sub(bin.ram_addr) as usize;
         while a + 12 <= end && a + 12 <= bin.data.len() {
-            let (addr, size, bss) = (rd32(&bin.data, a), rd32(&bin.data, a + 4) as usize, rd32(&bin.data, a + 8));
+            let (addr, size, bss) = (
+                rd32(&bin.data, a),
+                rd32(&bin.data, a + 4) as usize,
+                rd32(&bin.data, a + 8),
+            );
             if off + size > bin.data.len() {
                 break;
             }
-            v.push(Autoload { addr, data: bin.data[off..off + size].to_vec(), bss });
+            v.push(Autoload {
+                addr,
+                data: bin.data[off..off + size].to_vec(),
+                bss,
+            });
             off += size;
             a += 12;
         }
@@ -441,7 +509,13 @@ impl Rom {
             );
         }
         let b = &self.arm7;
-        let _ = writeln!(s, "ARM7: ram {:#010x} entry {:#010x} size {:#x}", b.ram_addr, b.entry, b.data.len());
+        let _ = writeln!(
+            s,
+            "ARM7: ram {:#010x} entry {:#010x} size {:#x}",
+            b.ram_addr,
+            b.entry,
+            b.data.len()
+        );
         if let Some(p) = &self.params7 {
             let _ = writeln!(
                 s,
@@ -451,10 +525,19 @@ impl Rom {
         }
         for (name, cpu7) in [("ARM9", false), ("ARM7", true)] {
             if cpu7 && self.params7.is_none() && !self.autoloads(true).is_empty() {
-                let _ = writeln!(s, "  ARM7: legacy start-up autoload table (no module params)");
+                let _ = writeln!(
+                    s,
+                    "  ARM7: legacy start-up autoload table (no module params)"
+                );
             }
             for al in self.autoloads(cpu7) {
-                let _ = writeln!(s, "  {name} autoload -> {:#010x} size {:#x} bss {:#x}", al.addr, al.data.len(), al.bss);
+                let _ = writeln!(
+                    s,
+                    "  {name} autoload -> {:#010x} size {:#x} bss {:#x}",
+                    al.addr,
+                    al.data.len(),
+                    al.bss
+                );
             }
         }
         for (name, ovs) in [("y9", &self.ov9), ("y7", &self.ov7)] {
@@ -468,7 +551,11 @@ impl Rom {
                     o.ram_size,
                     o.bss_size,
                     o.file_id,
-                    if o.compressed { format!("BLZ({:#x} -> {:#x})", o.compressed_size, o.data.len()) } else { String::new() }
+                    if o.compressed {
+                        format!("BLZ({:#x} -> {:#x})", o.compressed_size, o.data.len())
+                    } else {
+                        String::new()
+                    }
                 );
             }
         }
@@ -481,14 +568,22 @@ mod tests {
     use super::*;
 
     fn prng(seed: &mut u64) -> u32 {
-        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (*seed >> 33) as u32
     }
 
     #[test]
     fn blz_round_trip_synthetic() {
         let mut seed = 7u64;
-        for &(len, keep) in &[(1usize, 0usize), (100, 0), (5000, 0), (5000, 0x200), (70_000, 0x4000)] {
+        for &(len, keep) in &[
+            (1usize, 0usize),
+            (100, 0),
+            (5000, 0),
+            (5000, 0x200),
+            (70_000, 0x4000),
+        ] {
             let mut d = Vec::with_capacity(len);
             while d.len() < len {
                 // compressible: repeated phrases + noise
@@ -503,7 +598,10 @@ mod tests {
             d.truncate(len);
             let c = blz_compress(&d, keep.min(len));
             let back = blz_decompress(&c).unwrap();
-            assert!(back.len() == d.len() || back.len() == d.len() + 8, "len {len} keep {keep}");
+            assert!(
+                back.len() == d.len() || back.len() == d.len() + 8,
+                "len {len} keep {keep}"
+            );
             assert_eq!(&back[..d.len()], &d[..], "len {len} keep {keep}");
         }
     }
@@ -550,7 +648,13 @@ mod tests {
         let (n, blocks) = find_legacy_autoload(&b, ram).expect("table");
         assert_eq!(n, 0x40);
         assert_eq!(blocks.len(), 2);
-        assert_eq!((blocks[0].addr, blocks[0].data.clone(), blocks[0].bss), (0x037F_8000, vec![1, 2, 3, 4, 5, 6, 7, 8], 0x100));
-        assert_eq!((blocks[1].addr, blocks[1].data.clone(), blocks[1].bss), (0x027E_0000, vec![9, 10, 11, 12], 0x20));
+        assert_eq!(
+            (blocks[0].addr, blocks[0].data.clone(), blocks[0].bss),
+            (0x037F_8000, vec![1, 2, 3, 4, 5, 6, 7, 8], 0x100)
+        );
+        assert_eq!(
+            (blocks[1].addr, blocks[1].data.clone(), blocks[1].bss),
+            (0x027E_0000, vec![9, 10, 11, 12], 0x20)
+        );
     }
 }

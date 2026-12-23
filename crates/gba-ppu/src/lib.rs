@@ -189,7 +189,11 @@ impl Ppu {
                 let cnt = self.reg(0x08 + bg * 2);
                 let mos = cnt & 0x40 != 0;
                 let mut line = [TRANSP; W];
-                let (ly, rem) = if mos { (y - y % bgmv, y % bgmv) } else { (y, 0) };
+                let (ly, rem) = if mos {
+                    (y - y % bgmv, y % bgmv)
+                } else {
+                    (y, 0)
+                };
                 match k {
                     Kind::Text => self.text_line(bg, ly, vram, pal, &mut line),
                     _ => self.affine_line(bg, k, rem as i32, vram, pal, &mut line),
@@ -221,7 +225,9 @@ impl Ppu {
         // Advance affine reference points.
         for i in 0..2 {
             let bg = i + 2;
-            if Self::kind(mode, bg) == Kind::Affine || (i == 0 && Self::kind(mode, 2) == Kind::Bitmap) {
+            if Self::kind(mode, bg) == Kind::Affine
+                || (i == 0 && Self::kind(mode, 2) == Kind::Bitmap)
+            {
                 let base = 0x20 + i * 0x10;
                 self.rx[i] = self.rx[i].wrapping_add(self.reg(base + 2) as i16 as i32);
                 self.ry[i] = self.ry[i].wrapping_add(self.reg(base + 6) as i16 as i32);
@@ -275,7 +281,15 @@ impl Ppu {
     }
 
     /// `rem` = lines since the mosaic group start (reference point is rewound by that many lines).
-    fn affine_line(&self, bg: usize, kind: Kind, rem: i32, vram: &[u8], pal: &[u8], out: &mut [u16; W]) {
+    fn affine_line(
+        &self,
+        bg: usize,
+        kind: Kind,
+        rem: i32,
+        vram: &[u8],
+        pal: &[u8],
+        out: &mut [u16; W],
+    ) {
         let i = bg - 2;
         let base = 0x20 + i * 0x10;
         let pa = self.reg(base) as i16 as i32;
@@ -333,7 +347,16 @@ impl Ppu {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sprite_line(&self, y: usize, mode: u16, dispcnt: u16, vram: &[u8], pal: &[u8], oam: &[u8], obj: &mut ObjLine) {
+    fn sprite_line(
+        &self,
+        y: usize,
+        mode: u16,
+        dispcnt: u16,
+        vram: &[u8],
+        pal: &[u8],
+        oam: &[u8],
+        obj: &mut ObjLine,
+    ) {
         let one_d = dispcnt & 0x40 != 0;
         let mosaic = self.reg(0x4C);
         let omh = ((mosaic >> 8) & 15) as i32 + 1;
@@ -510,7 +533,8 @@ impl Ppu {
                     }
                 }
                 for bg in 0..4 {
-                    if active[bg] && mask & (1 << bg) != 0 && bgpri[bg] == p && bgl[bg][x] != TRANSP {
+                    if active[bg] && mask & (1 << bg) != 0 && bgpri[bg] == p && bgl[bg][x] != TRANSP
+                    {
                         found[n] = (bgl[bg][x], bg as u8, false);
                         n += 1;
                         if n == 2 {

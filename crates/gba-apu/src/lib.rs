@@ -116,7 +116,11 @@ impl Square {
         if self.sweep_timer != 0 {
             return;
         }
-        self.sweep_timer = if self.sweep_period == 0 { 8 } else { self.sweep_period };
+        self.sweep_timer = if self.sweep_period == 0 {
+            8
+        } else {
+            self.sweep_period
+        };
         if !(self.sweep_en && self.sweep_period != 0) {
             return;
         }
@@ -142,7 +146,11 @@ impl Square {
         self.vol = self.env_init;
         self.env_timer = self.env_period;
         self.shadow = self.freq;
-        self.sweep_timer = if self.sweep_period == 0 { 8 } else { self.sweep_period };
+        self.sweep_timer = if self.sweep_period == 0 {
+            8
+        } else {
+            self.sweep_period
+        };
         self.sweep_en = self.sweep_period != 0 || self.sweep_shift != 0;
         if self.sweep_shift != 0 && self.sweep_calc() > 2047 {
             self.on = false;
@@ -194,7 +202,11 @@ impl Wave {
             (self.bank as usize, self.pos as usize)
         };
         let b = self.ram[bank][idx >> 1];
-        if idx & 1 == 0 { b >> 4 } else { b & 15 }
+        if idx & 1 == 0 {
+            b >> 4
+        } else {
+            b & 15
+        }
     }
 
     fn output(&self) -> u8 {
@@ -270,7 +282,11 @@ impl Default for Noise {
 
 impl Noise {
     fn period(&self) -> u32 {
-        let base = if self.ratio == 0 { 32 } else { 64 * self.ratio as u32 };
+        let base = if self.ratio == 0 {
+            32
+        } else {
+            64 * self.ratio as u32
+        };
         base << self.shift
     }
 
@@ -299,7 +315,11 @@ impl Noise {
     }
 
     fn output(&self) -> u8 {
-        if self.on && self.lfsr & 1 == 0 { self.vol } else { 0 }
+        if self.on && self.lfsr & 1 == 0 {
+            self.vol
+        } else {
+            0
+        }
     }
 
     fn clock_length(&mut self) {

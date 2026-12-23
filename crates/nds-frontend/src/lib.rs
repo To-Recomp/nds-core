@@ -14,8 +14,11 @@ pub mod resample;
 pub mod save;
 pub mod windowed;
 
+pub use gamepad::{
+    ItemCmd, ItemFn, MessageActiveFn, PadProfile, ShakeActiveFn, TrainActiveFn, TrainCmd, TrainDir,
+    TrainFn,
+};
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
-pub use gamepad::{ItemCmd, ItemFn, MessageActiveFn, PadProfile, ShakeActiveFn, TrainActiveFn, TrainCmd, TrainDir, TrainFn};
 pub use hotspot::{ActivateFn, Hotspot, HotspotProvider, PenFn};
 pub use link::LinkProvider;
 pub use windowed::{run_windowed, WindowOpts};

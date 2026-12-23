@@ -21,11 +21,15 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
 fn num(t: &str) -> Result<u32, String> {
-    u32::from_str_radix(t.trim_start_matches("0x").trim_start_matches('$'), 16).map_err(|_| format!("bad hex number '{t}'"))
+    u32::from_str_radix(t.trim_start_matches("0x").trim_start_matches('$'), 16)
+        .map_err(|_| format!("bad hex number '{t}'"))
 }
 
 /// `make(save)` builds a machine (with its code provider) around the backup data, if any.
-pub fn run_repl(make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba, save: Option<Vec<u8>>) -> Result<(), String> {
+pub fn run_repl(
+    make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba,
+    save: Option<Vec<u8>>,
+) -> Result<(), String> {
     let mut gba = make(save);
     let mut keys: u16 = 0;
     let mut frames = 0u64;
@@ -44,7 +48,10 @@ pub fn run_repl(make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba, save: Option<Vec<u8>
         let r: Result<String, String> = (|| match t[0] {
             "quit" => Ok(String::new()),
             "run" => {
-                let n: u64 = t.get(1).and_then(|s| s.parse().ok()).ok_or("run N [KEYS]")?;
+                let n: u64 = t
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("run N [KEYS]")?;
                 if let Some(k) = t.get(2) {
                     keys = num(k)? as u16;
                 }
@@ -63,19 +70,33 @@ pub fn run_repl(make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba, save: Option<Vec<u8>
                 for p in gba.frame() {
                     fh = fnv1a(fh, &p.to_le_bytes());
                 }
-                Ok(format!("frame={frames} fb_hash={fh:016x} audio_hash={ah:016x} pc={:08x}", gba.cpu.r[15]))
+                Ok(format!(
+                    "frame={frames} fb_hash={fh:016x} audio_hash={ah:016x} pc={:08x}",
+                    gba.cpu.r[15]
+                ))
             }
             "shot" => {
-                write_png(std::path::Path::new(t.get(1).ok_or("shot FILE")?), gba.frame())?;
+                write_png(
+                    std::path::Path::new(t.get(1).ok_or("shot FILE")?),
+                    gba.frame(),
+                )?;
                 Ok(String::new())
             }
             "peek" => {
                 let a = num(t.get(1).ok_or("peek ADDR [LEN]")?)?;
-                let n = t.get(2).map(|s| s.parse::<u32>().map_err(|_| "bad LEN")).transpose()?.unwrap_or(16);
+                let n = t
+                    .get(2)
+                    .map(|s| s.parse::<u32>().map_err(|_| "bad LEN"))
+                    .transpose()?
+                    .unwrap_or(16);
                 let mut s = String::new();
                 for i in 0..n {
                     let ad = a.wrapping_add(i);
-                    let b = if matches!(ad >> 24, 2 | 3) { gba.bus.peek_work_ram(ad) } else { gba.bus.read8(ad) };
+                    let b = if matches!(ad >> 24, 2 | 3) {
+                        gba.bus.peek_work_ram(ad)
+                    } else {
+                        gba.bus.read8(ad)
+                    };
                     s.push_str(&format!("{b:02x}"));
                 }
                 Ok(s)
@@ -83,7 +104,11 @@ pub fn run_repl(make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba, save: Option<Vec<u8>
             "poke" => {
                 let a = num(t.get(1).ok_or("poke ADDR VAL [N]")?)?;
                 let v = num(t.get(2).ok_or("poke ADDR VAL [N]")?)?;
-                let n: u32 = t.get(3).map(|s| s.parse().map_err(|_| "bad N")).transpose()?.unwrap_or(1);
+                let n: u32 = t
+                    .get(3)
+                    .map(|s| s.parse().map_err(|_| "bad N"))
+                    .transpose()?
+                    .unwrap_or(1);
                 if !matches!(n, 1 | 2 | 4) || !matches!(a >> 24, 2 | 3) {
                     return Err("poke needs a work-RAM address and N = 1, 2 or 4".into());
                 }
@@ -94,20 +119,33 @@ pub fn run_repl(make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba, save: Option<Vec<u8>
             }
             "regs" => {
                 let c = &gba.cpu;
-                Ok(format!("{} cpsr={:08x}", (0..16).map(|i| format!("r{i}={:08x}", c.r[i])).collect::<Vec<_>>().join(" "), c.cpsr))
+                Ok(format!(
+                    "{} cpsr={:08x}",
+                    (0..16)
+                        .map(|i| format!("r{i}={:08x}", c.r[i]))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    c.cpsr
+                ))
             }
             "snap" => {
-                snaps.insert(t.get(1).ok_or("snap NAME")?.to_string(), (gba.snapshot(), frames));
+                snaps.insert(
+                    t.get(1).ok_or("snap NAME")?.to_string(),
+                    (gba.snapshot(), frames),
+                );
                 Ok(String::new())
             }
             "restore" => {
-                let (s, f) = snaps.get(*t.get(1).ok_or("restore NAME")?).ok_or("no such snapshot")?;
+                let (s, f) = snaps
+                    .get(*t.get(1).ok_or("restore NAME")?)
+                    .ok_or("no such snapshot")?;
                 gba.restore(s);
                 frames = *f;
                 Ok(format!("frame={frames}"))
             }
             "wav" => {
-                std::fs::write(t.get(1).ok_or("wav FILE")?, wav_bytes(&audio)).map_err(|e| e.to_string())?;
+                std::fs::write(t.get(1).ok_or("wav FILE")?, wav_bytes(&audio))
+                    .map_err(|e| e.to_string())?;
                 let n = audio.len() / 2;
                 audio.clear();
                 Ok(format!("{n} samples per channel"))
@@ -119,13 +157,20 @@ pub fn run_repl(make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba, save: Option<Vec<u8>
             }
             "reset" => {
                 let keep = t.get(1) != Some(&"fresh");
-                let data = if keep { gba.save_data().map(|d| d.to_vec()) } else { None };
+                let data = if keep {
+                    gba.save_data().map(|d| d.to_vec())
+                } else {
+                    None
+                };
                 gba = make(data);
                 frames = 0;
                 audio.clear();
                 Ok(String::new())
             }
-            "stats" => Ok(format!("frame={frames} lifted={:.1}%", 100.0 * gba.stats.lifted_share())),
+            "stats" => Ok(format!(
+                "frame={frames} lifted={:.1}%",
+                100.0 * gba.stats.lifted_share()
+            )),
             other => Err(format!("unknown command '{other}'")),
         })();
         match r {

@@ -356,7 +356,9 @@ impl Gpu3d {
             if self.swap_wait {
                 break;
             }
-            let Some((cmd, p)) = self.queue.pop_front() else { break };
+            let Some((cmd, p)) = self.queue.pop_front() else {
+                break;
+            };
             self.exec_entry(cmd, p);
             if c <= 0 && self.wait > 0 {
                 break;
@@ -368,7 +370,11 @@ impl Gpu3d {
 
     pub fn fifo_state(&self) -> FifoState {
         let c = self.fifo_count();
-        FifoState { less_than_half: c < 128, empty: c == 0, dma_request: c < 128 }
+        FifoState {
+            less_than_half: c < 128,
+            empty: c == 0,
+            dma_request: c < 128,
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -417,9 +423,15 @@ impl Gpu3d {
         if regs.cnt & 1 != 0 && self.geo.polys.iter().any(|p| (p.tex >> 26) & 7 != 0) {
             self.snap.load(tex);
         }
-        self.raster.render(&self.geo, &regs, &self.snap, &mut self.front);
+        self.raster
+            .render(&self.geo, &regs, &self.snap, &mut self.front);
         if self.keep_last {
-            self.last_geo = Some((self.geo.polys.clone(), self.geo.verts.clone(), regs, self.geo.drops));
+            self.last_geo = Some((
+                self.geo.polys.clone(),
+                self.geo.verts.clone(),
+                regs,
+                self.geo.drops,
+            ));
         }
         self.geo.clear();
     }
@@ -459,7 +471,15 @@ impl Gpu3d {
                 p.trans
             );
             for v in &verts[p.first as usize..(p.first as usize + p.n as usize).min(verts.len())] {
-                o += &format!(" ({},{} z={:.0} w={:.4} s={:.0} t={:.0})", v.x, v.y, v.z, if v.q != 0.0 { 1.0 / v.q } else { 0.0 }, v.s, v.t);
+                o += &format!(
+                    " ({},{} z={:.0} w={:.4} s={:.0} t={:.0})",
+                    v.x,
+                    v.y,
+                    v.z,
+                    if v.q != 0.0 { 1.0 / v.q } else { 0.0 },
+                    v.s,
+                    v.t
+                );
             }
             o += "\n";
         }
@@ -560,7 +580,9 @@ mod tests {
         vtx16(&mut g, -0x1000, 0x1000, 0);
         g.gx_cmd_port(0x41, 0);
         run(&mut g);
-        let covered = (0..192).map(|y| g.line(y).iter().filter(|&&p| p != 0).count()).sum::<usize>();
+        let covered = (0..192)
+            .map(|y| g.line(y).iter().filter(|&&p| p != 0).count())
+            .sum::<usize>();
         assert_eq!(covered, 128 * 192);
         // back-face only (CW) with culling of back faces => nothing
         let mut g = Gpu3d::new();
@@ -592,7 +614,10 @@ mod tests {
         assert!(!g.mtx_err);
         g.gx_cmd_port(0x12, 1);
         g.step(1000);
-        assert!(g.read_reg(0x0400_0600, 4) & (1 << 15) != 0, "pop of empty stack flags error");
+        assert!(
+            g.read_reg(0x0400_0600, 4) & (1 << 15) != 0,
+            "pop of empty stack flags error"
+        );
         g.write_reg(0x0400_0601, 1, 0x80);
         assert!(!g.mtx_err);
     }
@@ -679,7 +704,7 @@ mod tests {
         setup(&mut g);
         g.write_reg(0x0400_0060, 2, 1 << 5); // edge marking on
         g.write_reg(0x0400_0330, 2, 0x001F); // edge colour for ids 0..7: red
-        // two adjacent quads with the same polygon id: no edge in between
+                                             // two adjacent quads with the same polygon id: no edge in between
         for (x0, x1) in [(-0x1000, 0), (0, 0x1000)] {
             g.gx_cmd_port(0x40, 1);
             vtx16(&mut g, x0, -0x800, 0);
@@ -690,7 +715,10 @@ mod tests {
         }
         run(&mut g);
         let red = |p: u32| p != 0 && ((p >> 16) & 0xFF) > 0xF0 && ((p >> 8) & 0xFF) < 0x10;
-        assert!(!red(g.line(96)[127]) && !red(g.line(96)[128]), "seam between same-id polygons marked");
+        assert!(
+            !red(g.line(96)[127]) && !red(g.line(96)[128]),
+            "seam between same-id polygons marked"
+        );
         // outline against the clear plane (id 0 too, but different depth/edge flag): top boundary row is marked
         // only when ids differ, so use a different id for a third polygon
         let mut g = Gpu3d::new();
@@ -705,7 +733,11 @@ mod tests {
         vtx16(&mut g, -0x800, 0x800, 0);
         g.gx_cmd_port(0x41, 0);
         run(&mut g);
-        assert!(red(g.line(96)[64]), "left outline missing: {:08x}", g.line(96)[64]);
+        assert!(
+            red(g.line(96)[64]),
+            "left outline missing: {:08x}",
+            g.line(96)[64]
+        );
         assert!(!red(g.line(96)[128]), "interior marked");
     }
 

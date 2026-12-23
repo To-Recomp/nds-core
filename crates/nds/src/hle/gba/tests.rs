@@ -123,17 +123,31 @@ fn arctan_values() {
     c.swi(&mut f, 9);
     assert!((c.r[0] as i32 - 0x2000).abs() <= 8, "{:x}", c.r[0]);
     // ArcTan2(x, y): axes exact, diagonals approximate
-    for (x, y, want) in [(5i32, 0i32, 0u32), (-5, 0, 0x8000), (0, 5, 0x4000), (0, -5, 0xC000)] {
+    for (x, y, want) in [
+        (5i32, 0i32, 0u32),
+        (-5, 0, 0x8000),
+        (0, 5, 0x4000),
+        (0, -5, 0xC000),
+    ] {
         c.r[0] = x as u32;
         c.r[1] = y as u32;
         c.swi(&mut f, 0x0A);
         assert_eq!(c.r[0], want, "x={x} y={y}");
     }
-    for (x, y, want) in [(0x100i32, 0x100i32, 0x2000i32), (-0x100, 0x100, 0x6000), (-0x100, -0x100, 0xA000), (0x100, -0x100, 0xE000)] {
+    for (x, y, want) in [
+        (0x100i32, 0x100i32, 0x2000i32),
+        (-0x100, 0x100, 0x6000),
+        (-0x100, -0x100, 0xA000),
+        (0x100, -0x100, 0xE000),
+    ] {
         c.r[0] = x as u32;
         c.r[1] = y as u32;
         c.swi(&mut f, 0x0A);
-        assert!((c.r[0] as i32 - want).abs() <= 8, "x={x} y={y}: {:x}", c.r[0]);
+        assert!(
+            (c.r[0] as i32 - want).abs() <= 8,
+            "x={x} y={y}: {:x}",
+            c.r[0]
+        );
     }
 }
 
@@ -141,7 +155,24 @@ fn arctan_values() {
 fn cpuset_copy_and_fill() {
     let (mut c, mut f) = setup();
     f.put(SRC, &[1, 2, 3, 4, 5, 6, 7, 8]);
-    c.r = [SRC, DST, 2 | (1 << 26), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    c.r = [
+        SRC,
+        DST,
+        2 | (1 << 26),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
     c.swi(&mut f, 0x0B);
     assert_eq!(f.get(DST, 9), [1, 2, 3, 4, 5, 6, 7, 8, 0]);
     // 16-bit fill from the first halfword
@@ -268,11 +299,27 @@ fn bg_affine_set() {
     c.r[2] = 2;
     c.swi(&mut f, 0x0E);
     let h = |f: &mut Fake, a: u32| f.read16(CpuId::Arm7, a);
-    assert_eq!([h(&mut f, DST), h(&mut f, DST + 2), h(&mut f, DST + 4), h(&mut f, DST + 6)], [0x100, 0, 0, 0x100]);
+    assert_eq!(
+        [
+            h(&mut f, DST),
+            h(&mut f, DST + 2),
+            h(&mut f, DST + 4),
+            h(&mut f, DST + 6)
+        ],
+        [0x100, 0, 0, 0x100]
+    );
     assert_eq!(f.read32(CpuId::Arm7, DST + 8), 0x600);
     assert_eq!(f.read32(CpuId::Arm7, DST + 12), 0xC00);
     let d = DST + 16;
-    assert_eq!([h(&mut f, d), h(&mut f, d + 2), h(&mut f, d + 4), h(&mut f, d + 6)], [0, 0xFF00, 0x100, 0]);
+    assert_eq!(
+        [
+            h(&mut f, d),
+            h(&mut f, d + 2),
+            h(&mut f, d + 4),
+            h(&mut f, d + 6)
+        ],
+        [0, 0xFF00, 0x100, 0]
+    );
     assert_eq!(f.read32(CpuId::Arm7, d + 8), 0x2400);
     assert_eq!(f.read32(CpuId::Arm7, d + 12), 0x1600);
 }
@@ -297,9 +344,25 @@ fn obj_affine_set_stride() {
     c.swi(&mut f, 0x0F);
     let h = |f: &mut Fake, a: u32| f.read16(CpuId::Arm7, a);
     // 90 degrees: pa = 0, pb = -sx, pc = sy, pd = 0
-    assert_eq!([h(&mut f, DST), h(&mut f, DST + 8), h(&mut f, DST + 16), h(&mut f, DST + 24)], [0, 0xFE00, 0x80, 0]);
+    assert_eq!(
+        [
+            h(&mut f, DST),
+            h(&mut f, DST + 8),
+            h(&mut f, DST + 16),
+            h(&mut f, DST + 24)
+        ],
+        [0, 0xFE00, 0x80, 0]
+    );
     // second element lands after four strides
-    assert_eq!([h(&mut f, DST + 32), h(&mut f, DST + 40), h(&mut f, DST + 48), h(&mut f, DST + 56)], [0x100, 0, 0, 0x100]);
+    assert_eq!(
+        [
+            h(&mut f, DST + 32),
+            h(&mut f, DST + 40),
+            h(&mut f, DST + 48),
+            h(&mut f, DST + 56)
+        ],
+        [0x100, 0, 0, 0x100]
+    );
 }
 
 #[test]

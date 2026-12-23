@@ -28,7 +28,9 @@ fn volume_table(index: u32) -> u32 {
         d if d < -60 => 2.0,
         _ => 1.0,
     };
-    (127.0 * mult * 10f64.powf(db as f64 / 160.0)).round().min(127.0) as u32
+    (127.0 * mult * 10f64.powf(db as f64 / 160.0))
+        .round()
+        .min(127.0) as u32
 }
 
 impl Cpu {
@@ -96,14 +98,22 @@ impl Cpu {
                     let (src, dst) = (src & !3, dst & !3);
                     let fv = if fill { m.read32(id, src) } else { 0 };
                     for i in 0..len {
-                        let v = if fill { fv } else { m.read32(id, src.wrapping_add(i * 4)) };
+                        let v = if fill {
+                            fv
+                        } else {
+                            m.read32(id, src.wrapping_add(i * 4))
+                        };
                         m.write32(id, dst.wrapping_add(i * 4), v);
                     }
                 } else {
                     let (src, dst) = (src & !1, dst & !1);
                     let fv = if fill { m.read16(id, src) } else { 0 };
                     for i in 0..len {
-                        let v = if fill { fv } else { m.read16(id, src.wrapping_add(i * 2)) };
+                        let v = if fill {
+                            fv
+                        } else {
+                            m.read16(id, src.wrapping_add(i * 2))
+                        };
                         m.write16(id, dst.wrapping_add(i * 2), v);
                     }
                 }
@@ -115,7 +125,11 @@ impl Cpu {
                 let fill = ctl & (1 << 24) != 0;
                 let fv = if fill { m.read32(id, src) } else { 0 };
                 for i in 0..len {
-                    let v = if fill { fv } else { m.read32(id, src.wrapping_add(i * 4)) };
+                    let v = if fill {
+                        fv
+                    } else {
+                        m.read32(id, src.wrapping_add(i * 4))
+                    };
                     m.write32(id, dst.wrapping_add(i * 4), v);
                 }
                 self.tick(m, len + 20);
@@ -183,7 +197,11 @@ impl Cpu {
 fn crc16_step(mut crc: u16, b: u8) -> u16 {
     crc ^= b as u16;
     for _ in 0..8 {
-        crc = if crc & 1 != 0 { (crc >> 1) ^ 0xA001 } else { crc >> 1 };
+        crc = if crc & 1 != 0 {
+            (crc >> 1) ^ 0xA001
+        } else {
+            crc >> 1
+        };
     }
     crc
 }
@@ -209,10 +227,19 @@ mod tests {
         assert_eq!(volume_table(0), 0);
         assert_eq!(volume_table(10_000), 127);
         // The driver divides by 16 / 4 / 2 below -240 / -120 / -60: value / divider must follow 10^(db/160).
-        for (db, div) in [(-30, 1.0), (-100, 2.0), (-200, 4.0), (-400, 16.0), (-500, 16.0)] {
+        for (db, div) in [
+            (-30, 1.0),
+            (-100, 2.0),
+            (-200, 4.0),
+            (-400, 16.0),
+            (-500, 16.0),
+        ] {
             let v = volume_table((723 + db) as u32) as f64;
             let want = 127.0 * 10f64.powf(db as f64 / 160.0);
-            assert!((v / div - want).abs() <= 0.5 / div + 1e-9, "db {db}: {v}/{div} vs {want}");
+            assert!(
+                (v / div - want).abs() <= 0.5 / div + 1e-9,
+                "db {db}: {v}/{div} vs {want}"
+            );
             assert!(v <= 127.0);
         }
     }

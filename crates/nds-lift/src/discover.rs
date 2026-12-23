@@ -65,7 +65,13 @@ fn valid_external(a: u32) -> bool {
 impl Discovery {
     pub fn new(img: Image) -> Self {
         let n = img.data.len() / 2 + 2;
-        Discovery { img, flags: vec![0; n], log: Vec::new(), stats: Stats::default(), last_reject: None }
+        Discovery {
+            img,
+            flags: vec![0; n],
+            log: Vec::new(),
+            stats: Stats::default(),
+            last_reject: None,
+        }
     }
 
     #[inline]
@@ -92,7 +98,12 @@ impl Discovery {
         if o + 4 > self.img.data.len() {
             return None;
         }
-        Some(u32::from_le_bytes([self.img.data[o], self.img.data[o + 1], self.img.data[o + 2], self.img.data[o + 3]]))
+        Some(u32::from_le_bytes([
+            self.img.data[o],
+            self.img.data[o + 1],
+            self.img.data[o + 2],
+            self.img.data[o + 3],
+        ]))
     }
 
     fn or_flag(&mut self, i: usize, f: u8) {
@@ -105,7 +116,11 @@ impl Discovery {
     pub fn decode_at(&self, a: u32, thumb: bool) -> Option<Insn> {
         if thumb {
             let w = self.rd16(a)? as u32;
-            let next = if (a & (PAGE - 1)) <= PAGE - 4 { self.rd16(a + 2).map(|x| x as u32) } else { None };
+            let next = if (a & (PAGE - 1)) <= PAGE - 4 {
+                self.rd16(a + 2).map(|x| x as u32)
+            } else {
+                None
+            };
             Some(decode_thumb(w, a, self.img.v5, next))
         } else {
             Some(decode_arm(self.rd32(a)?, a, self.img.v5))
@@ -114,7 +129,14 @@ impl Discovery {
 
     fn set_leader(&mut self, pc: u32) {
         if let Some(i) = self.idx(pc & !1) {
-            self.or_flag(i, if pc & 1 != 0 { F_LEAD_THUMB } else { F_LEAD_ARM });
+            self.or_flag(
+                i,
+                if pc & 1 != 0 {
+                    F_LEAD_THUMB
+                } else {
+                    F_LEAD_ARM
+                },
+            );
         }
     }
 
@@ -132,7 +154,9 @@ impl Discovery {
     }
 
     fn is_visited(&self, a: u32, thumb: bool) -> bool {
-        self.idx(a).map_or(false, |i| self.flags[i] & if thumb { F_THUMB } else { F_ARM } != 0)
+        self.idx(a).map_or(false, |i| {
+            self.flags[i] & if thumb { F_THUMB } else { F_ARM } != 0
+        })
     }
 
     /// Previous ARM word is `mov lr, pc` (call idiom before an indirect jump).
@@ -215,7 +239,11 @@ impl Discovery {
     /// implausible addresses. Non-speculative exploration never fails.
     pub fn explore(&mut self, entry: u32, spec: bool) -> bool {
         let log_start = self.log.len();
-        let (arm0, thumb0, data0) = (self.stats.arm_insns, self.stats.thumb_insns, self.stats.data_words);
+        let (arm0, thumb0, data0) = (
+            self.stats.arm_insns,
+            self.stats.thumb_insns,
+            self.stats.data_words,
+        );
         let mut stack = vec![entry];
         self.set_leader(entry);
         let mut ok = true;
@@ -258,7 +286,9 @@ impl Discovery {
                     break;
                 }
                 first = false;
-                let Some(ins) = self.decode_at(a, thumb) else { break };
+                let Some(ins) = self.decode_at(a, thumb) else {
+                    break;
+                };
                 if !thumb && self.idx(a + 2).is_none() {
                     break;
                 }
@@ -379,10 +409,17 @@ impl Discovery {
         for k in 0..n {
             let a = self.img.base + (k * 4) as u32;
             let i = k * 2;
-            if self.flags[i] & (F_ARM | F_THUMB | F_COVER) != 0 || self.flags[i + 1] & (F_THUMB | F_COVER) != 0 {
+            if self.flags[i] & (F_ARM | F_THUMB | F_COVER) != 0
+                || self.flags[i + 1] & (F_THUMB | F_COVER) != 0
+            {
                 continue;
             }
-            let w = u32::from_le_bytes([self.img.data[k * 4], self.img.data[k * 4 + 1], self.img.data[k * 4 + 2], self.img.data[k * 4 + 3]]);
+            let w = u32::from_le_bytes([
+                self.img.data[k * 4],
+                self.img.data[k * 4 + 1],
+                self.img.data[k * 4 + 2],
+                self.img.data[k * 4 + 3],
+            ]);
             let _ = a;
             if self.plausible_target(w) {
                 v.push(w);
@@ -426,7 +463,10 @@ impl Discovery {
             let a = self.img.base + (i * 2) as u32;
             let hw = u16::from_le_bytes([self.img.data[i * 2], self.img.data[i * 2 + 1]]);
             if a & 3 == 0 && i + 1 < n && !self.is_code_or_data(i + 1) {
-                let w = hw as u32 | (u16::from_le_bytes([self.img.data[i * 2 + 2], self.img.data[i * 2 + 3]]) as u32) << 16;
+                let w = hw as u32
+                    | (u16::from_le_bytes([self.img.data[i * 2 + 2], self.img.data[i * 2 + 3]])
+                        as u32)
+                        << 16;
                 if w & 0xFFFF_4000 == 0xE92D_4000 && self.explore(a, true) {
                     added += 1;
                     i += 1;
@@ -486,7 +526,9 @@ impl Discovery {
                     }
                     break;
                 }
-                let Some(ins) = self.decode_at(a, thumb) else { break };
+                let Some(ins) = self.decode_at(a, thumb) else {
+                    break;
+                };
                 insns.push(ins);
                 next = a.wrapping_add(ins.size) | thumb as u32;
                 if ins.is_term() && ins.always() {
@@ -510,7 +552,10 @@ impl Discovery {
     }
 
     pub fn leader_count(&self) -> usize {
-        self.flags.iter().filter(|&&f| f & (F_LEAD_ARM | F_LEAD_THUMB) != 0).count()
+        self.flags
+            .iter()
+            .filter(|&&f| f & (F_LEAD_ARM | F_LEAD_THUMB) != 0)
+            .count()
     }
 }
 
@@ -543,7 +588,12 @@ mod tests {
         for w in words {
             data.extend_from_slice(&w.to_le_bytes());
         }
-        Image { name: "t".into(), base, data, v5 }
+        Image {
+            name: "t".into(),
+            base,
+            data,
+            v5,
+        }
     }
 
     #[test]
@@ -554,7 +604,18 @@ mod tests {
         // 0x100C: .word 0xE1A00000 (looks like code, is data)
         // 0x1010: mov r0,#1 ; bx lr
         let d = discover(
-            img(0x1000, &[0xE59F_0004, 0xEB00_0001, 0xE12F_FF1E, 0xE1A0_0000, 0xE3A0_0001, 0xE12F_FF1E], true),
+            img(
+                0x1000,
+                &[
+                    0xE59F_0004,
+                    0xEB00_0001,
+                    0xE12F_FF1E,
+                    0xE1A0_0000,
+                    0xE3A0_0001,
+                    0xE12F_FF1E,
+                ],
+                true,
+            ),
             &[0x1000],
             &[],
             false,
@@ -563,7 +624,9 @@ mod tests {
         let starts: Vec<u32> = blocks.iter().map(|b| b.pc).collect();
         assert_eq!(starts, vec![0x1000, 0x1008, 0x1010]);
         assert_eq!(blocks[0].insns.len(), 2); // ldr, bl
-        assert!(!blocks.iter().any(|b| b.insns.iter().any(|i| i.addr == 0x100C)));
+        assert!(!blocks
+            .iter()
+            .any(|b| b.insns.iter().any(|i| i.addr == 0x100C)));
     }
 
     #[test]
@@ -584,7 +647,10 @@ mod tests {
         let d = discover(img(0x2000, &words, true), &[0x2000], &[], false);
         let blocks = d.blocks(64);
         let starts: Vec<u32> = blocks.iter().map(|b| b.pc).collect();
-        assert!(starts.contains(&0x201C) && starts.contains(&0x2020) && starts.contains(&0x2024), "{starts:x?}");
+        assert!(
+            starts.contains(&0x201C) && starts.contains(&0x2020) && starts.contains(&0x2024),
+            "{starts:x?}"
+        );
         assert!(!starts.contains(&0x200C));
     }
 
@@ -595,7 +661,11 @@ mod tests {
         let words = [0xFA00_0002, 0xE12F_FF1E, 0, 0, 0xBD00_B500];
         let d = discover(img(0x3000, &words, true), &[0x3000], &[], false);
         let blocks = d.blocks(64);
-        assert!(blocks.iter().any(|b| b.pc == 0x3011 && b.insns.len() == 2), "{:?}", blocks.iter().map(|b| b.pc).collect::<Vec<_>>());
+        assert!(
+            blocks.iter().any(|b| b.pc == 0x3011 && b.insns.len() == 2),
+            "{:?}",
+            blocks.iter().map(|b| b.pc).collect::<Vec<_>>()
+        );
     }
 
     #[test]

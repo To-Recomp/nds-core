@@ -11,7 +11,11 @@ const HBLANK_AT: u64 = 3072;
 impl Bus {
     /// Absolute time of the next scheduler event (line start, hblank or timer overflow).
     pub fn next_event_time(&self) -> u64 {
-        let line = if self.hblank_done { self.line_t + CYCLES_PER_LINE } else { self.line_t + HBLANK_AT };
+        let line = if self.hblank_done {
+            self.line_t + CYCLES_PER_LINE
+        } else {
+            self.line_t + HBLANK_AT
+        };
         line.min(self.timers_next_event())
     }
 
@@ -177,26 +181,62 @@ impl Bus {
         let top_is_a = self.powcnt1 & 0x8000 != 0;
         let mut out_a = [0u32; SCREEN_W];
         let mut out_b = [0u32; SCREEN_W];
-        let Bus { gpu2d_a, gpu2d_b, gpu3d, vram, pal, oam, disp_fifo, powcnt1, .. } = self;
+        let Bus {
+            gpu2d_a,
+            gpu2d_b,
+            gpu3d,
+            vram,
+            pal,
+            oam,
+            disp_fifo,
+            powcnt1,
+            ..
+        } = self;
         if let Some(a) = gpu2d_a.as_mut() {
             if *powcnt1 & 2 != 0 {
-                let layer = if a.bg0_is_3d() { gpu3d.as_ref().map(|g| g.line(n)) } else { None };
+                let layer = if a.bg0_is_3d() {
+                    gpu3d.as_ref().map(|g| g.line(n))
+                } else {
+                    None
+                };
                 let mut fifo = || disp_fifo.pop();
-                let mut view = VramView { vram: &mut *vram, engine_b: false };
-                let mut env = Env2d { vram: &mut view, pal: &pal[..0x400], oam: &oam[..0x400], layer3d: layer, main_ram_fifo: &mut fifo };
+                let mut view = VramView {
+                    vram: &mut *vram,
+                    engine_b: false,
+                };
+                let mut env = Env2d {
+                    vram: &mut view,
+                    pal: &pal[..0x400],
+                    oam: &oam[..0x400],
+                    layer3d: layer,
+                    main_ram_fifo: &mut fifo,
+                };
                 a.render_line(n, &mut env, &mut out_a);
             }
         }
         if let Some(b) = gpu2d_b.as_mut() {
             if *powcnt1 & 0x200 != 0 {
                 let mut nofifo = || 0u32;
-                let mut view = VramView { vram: &mut *vram, engine_b: true };
-                let mut env = Env2d { vram: &mut view, pal: &pal[0x400..], oam: &oam[0x400..], layer3d: None, main_ram_fifo: &mut nofifo };
+                let mut view = VramView {
+                    vram: &mut *vram,
+                    engine_b: true,
+                };
+                let mut env = Env2d {
+                    vram: &mut view,
+                    pal: &pal[0x400..],
+                    oam: &oam[0x400..],
+                    layer3d: None,
+                    main_ram_fifo: &mut nofifo,
+                };
                 b.render_line(n, &mut env, &mut out_b);
             }
         }
         let n = n as usize;
-        let (ta, tb) = if top_is_a { (n, SCREEN_H + n) } else { (SCREEN_H + n, n) };
+        let (ta, tb) = if top_is_a {
+            (n, SCREEN_H + n)
+        } else {
+            (SCREEN_H + n, n)
+        };
         self.fb[ta * SCREEN_W..(ta + 1) * SCREEN_W].copy_from_slice(&out_a);
         self.fb[tb * SCREEN_W..(tb + 1) * SCREEN_W].copy_from_slice(&out_b);
     }

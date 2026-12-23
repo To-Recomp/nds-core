@@ -14,7 +14,9 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = args.first() else { return usage() };
+    let Some(cmd) = args.first() else {
+        return usage();
+    };
     let mut pos = Vec::new();
     let mut opts = gen::Options::default();
     let (mut frames, mut work) = (60usize, None::<PathBuf>);
@@ -38,9 +40,13 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
-    let Some(rom_path) = pos.first() else { return usage() };
+    let Some(rom_path) = pos.first() else {
+        return usage();
+    };
     if cmd == "gba-gen" {
-        let Some(out) = pos.get(1) else { return usage() };
+        let Some(out) = pos.get(1) else {
+            return usage();
+        };
         let bytes = match std::fs::read(rom_path) {
             Ok(b) => b,
             Err(e) => {
@@ -79,7 +85,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "gen" => {
-            let Some(out) = pos.get(1) else { return usage() };
+            let Some(out) = pos.get(1) else {
+                return usage();
+            };
             match gen::generate(&rom, std::path::Path::new(out), &opts) {
                 Ok(r) => {
                     print!("{r}");

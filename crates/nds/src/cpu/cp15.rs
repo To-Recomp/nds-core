@@ -61,13 +61,24 @@ impl Cpu {
     pub fn cp15_apply<M: Mem>(&mut self, m: &mut M) {
         let c = &self.cp15;
         m.set_itcm(c.itcm_enabled(), region_size(c.itcm_reg));
-        m.set_dtcm(c.dtcm_enabled(), c.dtcm_reg & 0xFFFF_F000, region_size(c.dtcm_reg));
+        m.set_dtcm(
+            c.dtcm_enabled(),
+            c.dtcm_reg & 0xFFFF_F000,
+            region_size(c.dtcm_reg),
+        );
         // Cache timing model: per-4KiB-page attributes of the 16 MiB main-RAM window from the PU regions.
         let pu = c.control & 1 != 0;
-        let (i_on, d_on) = (pu && c.control & (1 << 12) != 0, pu && c.control & (1 << 2) != 0);
+        let (i_on, d_on) = (
+            pu && c.control & (1 << 12) != 0,
+            pu && c.control & (1 << 2) != 0,
+        );
         let mut pages = vec![0u8; 4096];
         if i_on || d_on {
-            let (dc, ic, wb) = (c.regs[key(2, 0, 0)], c.regs[key(2, 0, 1)], c.regs[key(3, 0, 0)]);
+            let (dc, ic, wb) = (
+                c.regs[key(2, 0, 0)],
+                c.regs[key(2, 0, 1)],
+                c.regs[key(3, 0, 0)],
+            );
             for r in 0..8u32 {
                 let reg = c.regs[key(6, r, 0)];
                 if reg & 1 == 0 {
@@ -91,7 +102,14 @@ impl Cpu {
     }
 
     /// MRC p15, op1, Rd, CRn, CRm, op2
-    pub fn cp15_read<M: Mem>(&mut self, _m: &mut M, _op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
+    pub fn cp15_read<M: Mem>(
+        &mut self,
+        _m: &mut M,
+        _op1: u32,
+        crn: u32,
+        crm: u32,
+        op2: u32,
+    ) -> u32 {
         match (crn, crm, op2) {
             (0, 0, 1) => 0x0F0D_2112,
             (0, 0, 2) => 0x0014_0180,
@@ -104,7 +122,15 @@ impl Cpu {
     }
 
     /// MCR p15, op1, Rd, CRn, CRm, op2
-    pub fn cp15_write<M: Mem>(&mut self, m: &mut M, _op1: u32, crn: u32, crm: u32, op2: u32, v: u32) {
+    pub fn cp15_write<M: Mem>(
+        &mut self,
+        m: &mut M,
+        _op1: u32,
+        crn: u32,
+        crm: u32,
+        op2: u32,
+        v: u32,
+    ) {
         if self.id != CpuId::Arm9 {
             return;
         }

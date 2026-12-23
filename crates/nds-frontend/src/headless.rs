@@ -150,7 +150,13 @@ struct Touch3dLog {
 
 impl Touch3dLog {
     fn open() -> Self {
-        let out = std::env::var("NDS_TOUCH3D_LOG").ok().and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+        let out = std::env::var("NDS_TOUCH3D_LOG").ok().and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
         Touch3dLog { out, last: None }
     }
 
@@ -190,7 +196,11 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {
             ["run", n, k, rest @ ..] => {
-                let touch = if rest.len() >= 2 { Some((num(rest[0]) as u8, num(rest[1]) as u8)) } else { None };
+                let touch = if rest.len() >= 2 {
+                    Some((num(rest[0]) as u8, num(rest[1]) as u8))
+                } else {
+                    None
+                };
                 nds.set_input(num(k) as u16, touch);
                 for _ in 0..num(n) {
                     nds.run_frame();
@@ -223,10 +233,18 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 pad.set_hotspots(&spots);
                 for _ in 0..num(n) {
                     let i = crate::gamepad::PadInput {
-                        keys: num(k) as u16 | if a { crate::input::KEY_A } else { 0 } | if b { crate::input::KEY_B } else { 0 },
+                        keys: num(k) as u16
+                            | if a { crate::input::KEY_A } else { 0 }
+                            | if b { crate::input::KEY_B } else { 0 },
                         walk: (lx.parse().unwrap_or(0.0), ly.parse().unwrap_or(0.0)),
                         // `rs=X,Y` among the held names = right stick (y up).
-                        cursor: held.iter().find_map(|h| h.strip_prefix("rs=")).and_then(|v| v.split_once(',')).map_or((0.0, 0.0), |(x, y)| (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0))),
+                        cursor: held
+                            .iter()
+                            .find_map(|h| h.strip_prefix("rs="))
+                            .and_then(|v| v.split_once(','))
+                            .map_or((0.0, 0.0), |(x, y)| {
+                                (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0))
+                            }),
                         pen: held.contains(&"lt"),
                         spin: held.contains(&"lb"),
                         menu: held.contains(&"y"),
@@ -279,7 +297,10 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                         pad.set_link(link_at);
                     }
                     if opts.pad.block_arrows {
-                        arrows = crate::arrows::detect(&nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400), link_at);
+                        arrows = crate::arrows::detect(
+                            &nds.debug_peek(nds::CpuId::Arm9, 0x0700_0000, 0x400),
+                            link_at,
+                        );
                         pad.set_arrows(&arrows);
                     }
                     out = format!("focus={:?} touch={:?} keys={:#x} activate={:?} train={:?} message={} cursor={:?} itempen={item_at:?}", o.focus.map(|f| (f.x0, f.y0, f.x1, f.y1)), o.touch, o.keys, o.activate, o.train, i.message, o.cursor);
@@ -287,18 +308,43 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 println!("ok frame {frames} {out}");
             }
             ["link"] => println!("{link_at:?}"),
-            ["arrows"] => println!("{:?}", arrows.iter().map(|a| (a.dir, a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1)).collect::<Vec<_>>()),
+            ["arrows"] => println!(
+                "{:?}",
+                arrows
+                    .iter()
+                    .map(|a| (a.dir, a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1))
+                    .collect::<Vec<_>>()
+            ),
             ["hotspots"] => {
                 let l: Vec<String> = spots
                     .iter()
-                    .map(|h| format!("{},{},{},{}{}{}{}", h.x0, h.y0, h.x1, h.y1, if h.back { ",back" } else { "" }, if h.modal { ",modal" } else { "" }, if h.id != 0 { format!(",id={:x}", h.id) } else { String::new() }))
+                    .map(|h| {
+                        format!(
+                            "{},{},{},{}{}{}{}",
+                            h.x0,
+                            h.y0,
+                            h.x1,
+                            h.y1,
+                            if h.back { ",back" } else { "" },
+                            if h.modal { ",modal" } else { "" },
+                            if h.id != 0 {
+                                format!(",id={:x}", h.id)
+                            } else {
+                                String::new()
+                            }
+                        )
+                    })
                     .collect();
                 println!("{}", l.join(" "));
             }
             ["hshot", p, rest @ ..] => {
                 // Screenshot with the hotspots outlined on the touch screen (optional focus index).
                 let mut fb = nds.framebuffer().to_vec();
-                crate::hotspot::draw_overlay(&mut fb, &spots, rest.first().map(|f| num(f) as usize));
+                crate::hotspot::draw_overlay(
+                    &mut fb,
+                    &spots,
+                    rest.first().map(|f| num(f) as usize),
+                );
                 write_png(Path::new(p), &fb)?;
                 println!("ok {}", spots.len());
             }
@@ -317,7 +363,10 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             }
             ["peek", a, l] => {
                 let b = nds.debug_peek(nds::CpuId::Arm9, num(a) as u32, num(l) as usize);
-                println!("{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+                println!(
+                    "{}",
+                    b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+                );
             }
             ["dump", p] => {
                 // Both engines' regs + OAM and the last swapped 3D polygon list, to a text file.
@@ -400,16 +449,32 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
             }
             ["blog", on] => {
                 // Block-entry histogram of the ARM9 (interpreter only): `blog 1` starts / clears it, `blog 0` stops it.
-                nds.bus.block_log = if num(on) != 0 { Some(Default::default()) } else { None };
+                nds.bus.block_log = if num(on) != 0 {
+                    Some(Default::default())
+                } else {
+                    None
+                };
                 println!("ok");
             }
             ["blogdump"] => {
                 // One line `pc:count;...` of the blocks entered since `blog 1` (the log is kept running).
-                let out: String = nds.bus.block_log.as_ref().map(|l| l.iter().map(|(pc, n)| format!("{pc:08x}:{n};")).collect()).unwrap_or_default();
+                let out: String = nds
+                    .bus
+                    .block_log
+                    .as_ref()
+                    .map(|l| l.iter().map(|(pc, n)| format!("{pc:08x}:{n};")).collect())
+                    .unwrap_or_default();
                 println!("{out}");
             }
             ["watch", a, l] => {
-                nds.bus.watch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], lr: [0; 2], sp: [0; 2], log: Vec::new() }));
+                nds.bus.watch = Some(Box::new(nds::bus::Watch {
+                    addr: num(a) as u32,
+                    len: num(l) as u32,
+                    pc: [0; 2],
+                    lr: [0; 2],
+                    sp: [0; 2],
+                    log: Vec::new(),
+                }));
                 println!("ok");
             }
             ["watchlog"] => {
@@ -417,13 +482,23 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 let mut out = String::new();
                 if let Some(w) = nds.bus.watch.as_mut() {
                     for h in w.log.drain(..) {
-                        out += &format!("{}:{:08x}:{:08x}:{:x}:{}:{}:{:08x}:{:08x};", h.cpu as u8, h.pc, h.addr, h.value, h.size, h.cycles, h.lr, h.sp);
+                        out += &format!(
+                            "{}:{:08x}:{:08x}:{:x}:{}:{}:{:08x}:{:08x};",
+                            h.cpu as u8, h.pc, h.addr, h.value, h.size, h.cycles, h.lr, h.sp
+                        );
                     }
                 }
                 println!("{out}");
             }
             ["rwatch", a, l] => {
-                nds.bus.rwatch = Some(Box::new(nds::bus::Watch { addr: num(a) as u32, len: num(l) as u32, pc: [0; 2], lr: [0; 2], sp: [0; 2], log: Vec::new() }));
+                nds.bus.rwatch = Some(Box::new(nds::bus::Watch {
+                    addr: num(a) as u32,
+                    len: num(l) as u32,
+                    pc: [0; 2],
+                    lr: [0; 2],
+                    sp: [0; 2],
+                    log: Vec::new(),
+                }));
                 println!("ok");
             }
             ["rwatchlog"] => {
@@ -431,7 +506,10 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
                 let mut out = String::new();
                 if let Some(w) = nds.bus.rwatch.as_mut() {
                     for h in w.log.drain(..) {
-                        out += &format!("{}:{:08x}:{:08x}:{:08x}:{};", h.cpu as u8, h.pc, h.addr, h.lr, h.cycles);
+                        out += &format!(
+                            "{}:{:08x}:{:08x}:{:08x}:{};",
+                            h.cpu as u8, h.pc, h.addr, h.lr, h.cycles
+                        );
                     }
                 }
                 println!("{out}");
@@ -455,7 +533,12 @@ fn run_interactive(mut nds: nds::Nds, opts: &mut HeadlessOpts) -> Result<Headles
     if let Some(p) = &opts.wav {
         std::fs::write(p, wav_bytes(&wav_data)).map_err(|e| e.to_string())?;
     }
-    Ok(HeadlessSummary { frames, fb_hash: 0, audio_hash: 0, audio_frames: 0 })
+    Ok(HeadlessSummary {
+        frames,
+        fb_hash: 0,
+        audio_hash: 0,
+        audio_frames: 0,
+    })
 }
 
 pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<HeadlessSummary, String> {
@@ -494,7 +577,12 @@ pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<Headles
             v.split(',')
                 .filter_map(|e| {
                     let p: Vec<&str> = e.split(':').collect();
-                    Some((parse_u(p.first()?)?, parse_u(p.get(1)?)? as u32, parse_u(p.get(2)?)? as u32, p.get(3).and_then(|b| parse_u(b)).unwrap_or(4) as u32))
+                    Some((
+                        parse_u(p.first()?)?,
+                        parse_u(p.get(1)?)? as u32,
+                        parse_u(p.get(2)?)? as u32,
+                        p.get(3).and_then(|b| parse_u(b)).unwrap_or(4) as u32,
+                    ))
                 })
                 .collect()
         })
@@ -504,14 +592,27 @@ pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<Headles
             v.split(',')
                 .filter_map(|e| {
                     let p: Vec<&str> = e.split(':').collect();
-                    Some((parse_u(p.first()?)?, parse_u(p.get(1)?)? as u32, parse_u(p.get(2)?)? as usize))
+                    Some((
+                        parse_u(p.first()?)?,
+                        parse_u(p.get(1)?)? as u32,
+                        parse_u(p.get(2)?)? as usize,
+                    ))
                 })
                 .collect()
         })
         .unwrap_or_default();
     // NDS_DUMP="frame:path,..." writes `debug_dump` after running that frame (3D list of that frame).
     let dumps: Vec<(u64, String)> = std::env::var("NDS_DUMP")
-        .map(|v| v.split(',').filter_map(|e| Some((parse_u(e.split_once(':')?.0)?, e.split_once(':')?.1.to_string()))).collect())
+        .map(|v| {
+            v.split(',')
+                .filter_map(|e| {
+                    Some((
+                        parse_u(e.split_once(':')?.0)?,
+                        e.split_once(':')?.1.to_string(),
+                    ))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     nds.bus.debug_keep_3d(!dumps.is_empty());
     let mut t3d_log = Touch3dLog::open();
@@ -527,7 +628,10 @@ pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<Headles
         }
         for &(pf, a, l) in &peeks {
             if pf == f {
-                eprintln!("peek f{f} {a:08x}: {:02x?}", nds.debug_peek(nds::CpuId::Arm9, a, l));
+                eprintln!(
+                    "peek f{f} {a:08x}: {:02x?}",
+                    nds.debug_peek(nds::CpuId::Arm9, a, l)
+                );
             }
         }
         if let Some(s) = script.as_mut() {
@@ -588,7 +692,8 @@ pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<Headles
     }
     if let Some(p) = &opts.wav {
         let mut f = std::fs::File::create(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        f.write_all(&wav_bytes(&wav_data)).map_err(|e| e.to_string())?;
+        f.write_all(&wav_bytes(&wav_data))
+            .map_err(|e| e.to_string())?;
     }
     if let (Some(p), Some(data)) = (&opts.save_path, nds.take_save()) {
         write_save(p, &data);
@@ -601,7 +706,12 @@ pub fn run_headless(mut nds: nds::Nds, mut opts: HeadlessOpts) -> Result<Headles
             opts.frames as f64 / elapsed.max(1e-9)
         );
     }
-    let s = HeadlessSummary { frames: opts.frames, fb_hash, audio_hash, audio_frames };
+    let s = HeadlessSummary {
+        frames: opts.frames,
+        fb_hash,
+        audio_hash,
+        audio_frames,
+    };
     println!(
         "frames={} fb_hash={:016x} audio_hash={:016x} audio_frames={}",
         s.frames, s.fb_hash, s.audio_hash, s.audio_frames

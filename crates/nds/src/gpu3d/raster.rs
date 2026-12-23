@@ -79,13 +79,24 @@ fn exp8(c: u32) -> u32 {
 
 impl Raster {
     pub fn new() -> Self {
-        Raster { color: vec![0; 256 * 192], depth: vec![0; 256 * 192], attr: vec![0; 256 * 192], order: Vec::new(), shadow_drawn: false }
+        Raster {
+            color: vec![0; 256 * 192],
+            depth: vec![0; 256 * 192],
+            attr: vec![0; 256 * 192],
+            order: Vec::new(),
+            shadow_drawn: false,
+        }
     }
 
     fn clear(&mut self, r: &RenderRegs) {
         let c = r.clear_color;
         let a = ((c >> 16) & 31) as i32;
-        let col = pack(up6((c & 31) as i32), up6(((c >> 5) & 31) as i32), up6(((c >> 10) & 31) as i32), a);
+        let col = pack(
+            up6((c & 31) as i32),
+            up6(((c >> 5) & 31) as i32),
+            up6(((c >> 10) & 31) as i32),
+            a,
+        );
         let d = r.clear_depth as u32 & 0x7FFF;
         let depth = d * 0x200 + ((d + 1) / 0x8000) * 0x1FF;
         let attr = ((c >> 24) & 0x3F) | if c & 0x8000 != 0 { A_FOG } else { 0 };
@@ -95,7 +106,13 @@ impl Raster {
         self.shadow_drawn = false;
     }
 
-    pub fn render(&mut self, geo: &GeoBuf, regs: &RenderRegs, snap: &TexSnap, out: &mut [[u32; 256]]) {
+    pub fn render(
+        &mut self,
+        geo: &GeoBuf,
+        regs: &RenderRegs,
+        snap: &TexSnap,
+        out: &mut [[u32; 256]],
+    ) {
         self.clear(regs);
         let mut order = std::mem::take(&mut self.order);
         order.clear();
@@ -139,7 +156,11 @@ impl Raster {
             trans: p.trans,
             set_depth: attr & (1 << 11) != 0,
             fog: attr & (1 << 15) != 0,
-            tex: if regs.cnt & 1 != 0 && tp.fmt != 0 { Some(tp) } else { None },
+            tex: if regs.cnt & 1 != 0 && tp.fmt != 0 {
+                Some(tp)
+            } else {
+                None
+            },
             mask: mode == 3 && id == 0,
             shadow: mode == 3 && id != 0,
             highlight: regs.cnt & 2 != 0,
@@ -158,7 +179,15 @@ impl Raster {
         let wire = (p.attr >> 16) & 31 == 0;
         let mut av = [[0f32; 7]; 12];
         for (i, v) in vs.iter().enumerate() {
-            av[i] = [v.z, v.q, v.r * v.q, v.g * v.q, v.b * v.q, v.s * v.q, v.t * v.q];
+            av[i] = [
+                v.z,
+                v.q,
+                v.r * v.q,
+                v.g * v.q,
+                v.b * v.q,
+                v.s * v.q,
+                v.t * v.q,
+            ];
         }
         if cx.mask && self.shadow_drawn {
             for a in self.attr.iter_mut() {
@@ -264,9 +293,17 @@ impl Raster {
         let i = y * 256 + x;
         let q = a[1].max(1e-12);
         let w = 1.0 / q;
-        let depth = if cx.wbuf { (w as u32).min(0xFF_FFFF) } else { (a[0].max(0.0) as u32).min(0xFF_FFFF) };
+        let depth = if cx.wbuf {
+            (w as u32).min(0xFF_FFFF)
+        } else {
+            (a[0].max(0.0) as u32).min(0xFF_FFFF)
+        };
         let dd = self.depth[i];
-        let pass = if cx.depth_eq { (depth as i64 - dd as i64).abs() <= 0x200 } else { depth < dd };
+        let pass = if cx.depth_eq {
+            (depth as i64 - dd as i64).abs() <= 0x200
+        } else {
+            depth < dd
+        };
         if cx.mask {
             if !pass {
                 self.attr[i] |= A_STENCIL;
@@ -290,7 +327,12 @@ impl Raster {
             let s = ((a[5] * w).floor() as i32) >> 4;
             let t = ((a[6] * w).floor() as i32) >> 4;
             let (c, ta) = tp.texel(cx.snap, s, t);
-            tex = Some((up6((c & 31) as i32), up6(((c >> 5) & 31) as i32), up6(((c >> 10) & 31) as i32), ta as i32));
+            tex = Some((
+                up6((c & 31) as i32),
+                up6(((c >> 5) & 31) as i32),
+                up6(((c >> 10) & 31) as i32),
+                ta as i32,
+            ));
         }
         match cx.mode {
             1 => match tex {
@@ -309,7 +351,11 @@ impl Raster {
             },
             2 => {
                 let tc = cx.toon[(vr >> 1) as usize & 31] as u32;
-                let (cr, cg, cb) = (up6((tc & 31) as i32), up6(((tc >> 5) & 31) as i32), up6(((tc >> 10) & 31) as i32));
+                let (cr, cg, cb) = (
+                    up6((tc & 31) as i32),
+                    up6(((tc >> 5) & 31) as i32),
+                    up6(((tc >> 10) & 31) as i32),
+                );
                 if cx.highlight {
                     match tex {
                         Some((tr, tg, tb, ta)) => {
@@ -368,7 +414,11 @@ impl Raster {
                 na = da.max(al);
             }
             self.color[i] = pack(nr, ng, nb, na);
-            self.attr[i] = (at & (A_ID | A_STENCIL)) | A_TRANSW | (cx.id << A_TID_SHIFT) | fogbit | (at & A_EDGE);
+            self.attr[i] = (at & (A_ID | A_STENCIL))
+                | A_TRANSW
+                | (cx.id << A_TID_SHIFT)
+                | fogbit
+                | (at & A_EDGE);
             if cx.set_depth {
                 self.depth[i] = depth;
             }
@@ -414,7 +464,10 @@ impl Raster {
         let i = y * 256 + x;
         let (id, d) = (self.attr[i] & A_ID, self.depth[i]);
         let chk = |j: usize| (self.attr[j] & A_ID) != id && self.depth[j] >= d;
-        (x > 0 && chk(i - 1)) || (x < 255 && chk(i + 1)) || (y > 0 && chk(i - 256)) || (y < 191 && chk(i + 256))
+        (x > 0 && chk(i - 1))
+            || (x < 255 && chk(i + 1))
+            || (y > 0 && chk(i - 256))
+            || (y < 191 && chk(i + 256))
     }
 
     fn post(&mut self, regs: &RenderRegs, out: &mut [[u32; 256]]) {
@@ -422,7 +475,12 @@ impl Raster {
         let fog_on = regs.cnt & (1 << 7) != 0;
         let fog_alpha_only = regs.cnt & (1 << 6) != 0;
         let fc = regs.fog_color;
-        let (fr, fg, fb, fa) = (up6((fc & 31) as i32), up6(((fc >> 5) & 31) as i32), up6(((fc >> 10) & 31) as i32), ((fc >> 16) & 31) as i32);
+        let (fr, fg, fb, fa) = (
+            up6((fc & 31) as i32),
+            up6(((fc >> 5) & 31) as i32),
+            up6(((fc >> 10) & 31) as i32),
+            ((fc >> 16) & 31) as i32,
+        );
         for y in 0..192 {
             let row = &mut out[y];
             for x in 0..256 {
@@ -431,11 +489,21 @@ impl Raster {
                 let mut c = self.color[i];
                 if edge_on && at & A_EDGE != 0 && self.is_boundary(x, y) {
                     let e = regs.edge[((at & A_ID) >> 3) as usize] as u32;
-                    c = pack(up6((e & 31) as i32), up6(((e >> 5) & 31) as i32), up6(((e >> 10) & 31) as i32), 31);
+                    c = pack(
+                        up6((e & 31) as i32),
+                        up6(((e >> 5) & 31) as i32),
+                        up6(((e >> 10) & 31) as i32),
+                        31,
+                    );
                 }
                 if fog_on && at & A_FOG != 0 {
                     let d = Self::fog_density(regs, self.depth[i]);
-                    let (r, g, b, a) = ((c & 0xFF) as i32, ((c >> 8) & 0xFF) as i32, ((c >> 16) & 0xFF) as i32, (c >> 24) as i32);
+                    let (r, g, b, a) = (
+                        (c & 0xFF) as i32,
+                        ((c >> 8) & 0xFF) as i32,
+                        ((c >> 16) & 0xFF) as i32,
+                        (c >> 24) as i32,
+                    );
                     let na = (a * (128 - d) + fa * d) >> 7;
                     if fog_alpha_only {
                         c = pack(r, g, b, na);
@@ -453,7 +521,10 @@ impl Raster {
                     0
                 } else {
                     let a8 = (a << 3) | (a >> 2);
-                    (a8 << 24) | (exp8(c & 0xFF) << 16) | (exp8((c >> 8) & 0xFF) << 8) | exp8((c >> 16) & 0xFF)
+                    (a8 << 24)
+                        | (exp8(c & 0xFF) << 16)
+                        | (exp8((c >> 8) & 0xFF) << 8)
+                        | exp8((c >> 16) & 0xFF)
                 };
             }
         }

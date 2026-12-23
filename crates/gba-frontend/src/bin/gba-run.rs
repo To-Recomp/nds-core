@@ -21,7 +21,10 @@ fn real_main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut rom: Option<PathBuf> = None;
     let mut headless = false;
-    let mut h = HeadlessOpts { frames: 600, ..Default::default() };
+    let mut h = HeadlessOpts {
+        frames: 600,
+        ..Default::default()
+    };
     let mut w = WindowOpts::default();
     let mut save: Option<PathBuf> = None;
     let mut frames_given = false;
@@ -34,13 +37,27 @@ fn real_main() -> Result<(), String> {
             "--repl" => repl = true,
             "--window" => window = true,
             "--fullscreen" => w.fullscreen = true,
-            "--speed" => w.speed = val("--speed")?.parse().ok().filter(|s: &f64| *s >= 0.0 && s.is_finite()).ok_or("bad --speed")?,
+            "--speed" => {
+                w.speed = val("--speed")?
+                    .parse()
+                    .ok()
+                    .filter(|s: &f64| *s >= 0.0 && s.is_finite())
+                    .ok_or("bad --speed")?
+            }
             "--frames" => {
                 h.frames = val("--frames")?.parse().map_err(|_| "bad --frames")?;
                 frames_given = true;
             }
-            "--dump-every" => h.dump_every = Some(val("--dump-every")?.parse().map_err(|_| "bad --dump-every")?),
-            "--dump-from" => h.dump_from = val("--dump-from")?.parse().map_err(|_| "bad --dump-from")?,
+            "--dump-every" => {
+                h.dump_every = Some(
+                    val("--dump-every")?
+                        .parse()
+                        .map_err(|_| "bad --dump-every")?,
+                )
+            }
+            "--dump-from" => {
+                h.dump_from = val("--dump-from")?.parse().map_err(|_| "bad --dump-from")?
+            }
             "--dump-dir" => h.dump_dir = Some(val("--dump-dir")?.into()),
             "--script" => h.script = Some(val("--script")?.into()),
             "--wav" => h.wav = Some(val("--wav")?.into()),
@@ -65,10 +82,22 @@ fn real_main() -> Result<(), String> {
     }
     let rom = rom.ok_or(USAGE)?;
     if window {
-        if headless || h.dump_dir.is_some() || h.coverage.is_some() || h.hash_log.is_some() || h.slice_log.is_some() {
+        if headless
+            || h.dump_dir.is_some()
+            || h.coverage.is_some()
+            || h.hash_log.is_some()
+            || h.slice_log.is_some()
+        {
             return Err(format!("--window excludes --headless, --dump-dir, --coverage, --hash-log and --slice-log\n{USAGE}"));
         }
-    } else if h.dump_dir.is_some() || h.script.is_some() || h.wav.is_some() || frames_given || h.coverage.is_some() || h.hash_log.is_some() || h.slice_log.is_some() {
+    } else if h.dump_dir.is_some()
+        || h.script.is_some()
+        || h.wav.is_some()
+        || frames_given
+        || h.coverage.is_some()
+        || h.hash_log.is_some()
+        || h.slice_log.is_some()
+    {
         headless = true;
     }
     let data = std::fs::read(&rom).map_err(|e| format!("{}: {e}", rom.display()))?;
@@ -80,7 +109,10 @@ fn real_main() -> Result<(), String> {
         (None, true) => None,
     };
     if repl {
-        return run_repl(&|save| gba::Gba::new(data.clone(), save), save_path.as_deref().and_then(load_save));
+        return run_repl(
+            &|save| gba::Gba::new(data.clone(), save),
+            save_path.as_deref().and_then(load_save),
+        );
     }
     let gba = gba::Gba::new(data, save_path.as_deref().and_then(load_save));
     if headless {
@@ -90,13 +122,18 @@ fn real_main() -> Result<(), String> {
     } else {
         if window {
             if let Some(p) = &h.script {
-                w.script = Some(Script::parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?);
+                w.script = Some(Script::parse(
+                    &std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
+                )?);
             }
             w.max_frames = frames_given.then_some(h.frames);
             w.pokes = std::mem::take(&mut h.pokes);
             w.wav = h.wav.take();
         }
-        w.title = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "gba".into());
+        w.title = rom
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "gba".into());
         w.save_path = save_path;
         run_windowed(gba, w)
     }

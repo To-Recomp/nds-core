@@ -37,7 +37,13 @@ pub struct SaveWriter {
 
 impl SaveWriter {
     pub fn new(path: PathBuf) -> Self {
-        let shared = Arc::new((Mutex::new(Slot { pending: None, closed: false }), Condvar::new()));
+        let shared = Arc::new((
+            Mutex::new(Slot {
+                pending: None,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
         let s = shared.clone();
         let thread = std::thread::spawn(move || loop {
             let data = {
@@ -53,7 +59,10 @@ impl SaveWriter {
             };
             write_save(&path, &data);
         });
-        SaveWriter { shared, thread: Some(thread) }
+        SaveWriter {
+            shared,
+            thread: Some(thread),
+        }
     }
 
     pub fn submit(&self, data: Vec<u8>) {

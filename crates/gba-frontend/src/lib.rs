@@ -6,8 +6,8 @@ pub mod repl;
 pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts};
-pub use repl::run_repl;
 pub use input::{Poke, Script};
+pub use repl::run_repl;
 pub use windowed::{run_windowed, WindowOpts};
 
 pub const FB_W: usize = gba::WIDTH;

@@ -1,8 +1,8 @@
 //! winit + softbuffer window with cpal audio and frame pacing.
 use crate::audio::AudioOut;
-use crate::input::{map_key, window_to_touch, Layout};
 use crate::gamepad::{Gamepad, PadOutput, PadProfile};
 use crate::hotspot::{Hotspot, HotspotProvider};
+use crate::input::{map_key, window_to_touch, Layout};
 use crate::save::SaveWriter;
 use crate::{FB_H, FB_W, FPS};
 use std::num::NonZeroU32;
@@ -126,12 +126,33 @@ impl App {
     }
 
     fn step_frame(&mut self) {
-        let message = self.opts.message_active.as_ref().is_some_and(|f| f(&self.nds));
+        let message = self
+            .opts
+            .message_active
+            .as_ref()
+            .is_some_and(|f| f(&self.nds));
         self.pad.set_message(message);
-        self.pad.set_shake(self.opts.shake_active.as_ref().is_some_and(|f| f(&self.nds)));
-        let train_ctx = self.opts.train_active.as_ref().is_some_and(|f| f(&self.nds));
-        let pad = self.pad.poll(!self.nds.touch_screen_is_3d(), self.nds.touch_screen_is_banner(), train_ctx);
-        let pad = if self.focused { pad } else { PadOutput::default() };
+        self.pad.set_shake(
+            self.opts
+                .shake_active
+                .as_ref()
+                .is_some_and(|f| f(&self.nds)),
+        );
+        let train_ctx = self
+            .opts
+            .train_active
+            .as_ref()
+            .is_some_and(|f| f(&self.nds));
+        let pad = self.pad.poll(
+            !self.nds.touch_screen_is_3d(),
+            self.nds.touch_screen_is_banner(),
+            train_ctx,
+        );
+        let pad = if self.focused {
+            pad
+        } else {
+            PadOutput::default()
+        };
         self.pad_cursor = pad.cursor;
         self.focus = pad.focus;
         if let (Some(id), Some(f)) = (pad.activate, self.opts.activate.as_mut()) {
@@ -147,7 +168,12 @@ impl App {
             }
             None => self.touch().or(pad.touch),
         };
-        if let Some(at) = self.opts.item.as_mut().and_then(|f| f(&mut self.nds, &pad.item)) {
+        if let Some(at) = self
+            .opts
+            .item
+            .as_mut()
+            .and_then(|f| f(&mut self.nds, &pad.item))
+        {
             self.pad_cursor = Some(at);
         }
         self.nds.set_input(self.keys | pad.keys, t);
@@ -167,7 +193,13 @@ impl App {
             self.arrows = crate::arrows::detect(&oam, self.link_at);
             self.pad.set_arrows(&self.arrows);
             if self.arrow_debug && self.total_frames % 30 == 0 && !self.arrows.is_empty() {
-                eprintln!("arrows: {:?}", self.arrows.iter().map(|a| (a.dir, a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1)).collect::<Vec<_>>());
+                eprintln!(
+                    "arrows: {:?}",
+                    self.arrows
+                        .iter()
+                        .map(|a| (a.dir, a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1))
+                        .collect::<Vec<_>>()
+                );
             }
         }
         self.abuf.clear();
@@ -184,15 +216,20 @@ impl App {
 
     /// Per-(cpu, pc, lr) read counts of the watched range since the last report (NDS_RWATCH), top 30.
     fn rwatch_report(&mut self) {
-        let Some(w) = self.nds.bus.rwatch.as_mut() else { return };
+        let Some(w) = self.nds.bus.rwatch.as_mut() else {
+            return;
+        };
         let mut counts: std::collections::HashMap<(u8, u32, u32), u32> = Default::default();
         for h in w.log.drain(..) {
             *counts.entry((h.cpu as u8, h.pc, h.lr)).or_default() += 1;
         }
         let mut v: Vec<_> = counts.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let line: Vec<String> =
-            v.iter().take(30).map(|((c, pc, lr), n)| format!("{c}:{pc:08x}:{lr:08x}x{n}")).collect();
+        let line: Vec<String> = v
+            .iter()
+            .take(30)
+            .map(|((c, pc, lr), n)| format!("{c}:{pc:08x}:{lr:08x}x{n}"))
+            .collect();
         eprintln!("rwatch@frame {}: {}", self.total_frames, line.join(" "));
     }
 
@@ -205,7 +242,9 @@ impl App {
     }
 
     fn draw(&mut self) {
-        let (Some(win), Some(surface)) = (&self.window, &mut self.surface) else { return };
+        let (Some(win), Some(surface)) = (&self.window, &mut self.surface) else {
+            return;
+        };
         let sz = win.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) else {
             return;
@@ -213,7 +252,9 @@ impl App {
         if surface.resize(w, h).is_err() {
             return;
         }
-        let Ok(mut buf) = surface.buffer_mut() else { return };
+        let Ok(mut buf) = surface.buffer_mut() else {
+            return;
+        };
         let fb = self.nds.framebuffer();
         if fb.len() < FB_W * FB_H {
             return;
@@ -222,8 +263,9 @@ impl App {
         let (ww, wh) = (sz.width as usize, sz.height as usize);
         buf.fill(0);
         let (ox, oy, lw, lh) = (l.ox as usize, l.oy as usize, l.w as usize, l.h as usize);
-        let xmap: Vec<u16> =
-            (0..lw).map(|x| ((x as f64 / l.scale) as usize).min(FB_W - 1) as u16).collect();
+        let xmap: Vec<u16> = (0..lw)
+            .map(|x| ((x as f64 / l.scale) as usize).min(FB_W - 1) as u16)
+            .collect();
         for y in 0..lh.min(wh.saturating_sub(oy)) {
             let sy = ((y as f64 / l.scale) as usize).min(FB_H - 1);
             let src = &fb[sy * FB_W..sy * FB_W + FB_W];
@@ -234,9 +276,21 @@ impl App {
         }
         if let Some(h) = self.focus {
             let s = l.scale;
-            let (x0, y0) = (ox as f64 + h.x0 as f64 * s, oy as f64 + (192.0 + h.y0 as f64) * s);
-            let (x1, y1) = (ox as f64 + (h.x1 as f64 + 1.0) * s, oy as f64 + (192.0 + h.y1 as f64 + 1.0) * s);
-            draw_rect(&mut buf[..], ww, wh, (x0 as i32, y0 as i32, x1 as i32, y1 as i32), (s * 1.5).max(3.0) as i32);
+            let (x0, y0) = (
+                ox as f64 + h.x0 as f64 * s,
+                oy as f64 + (192.0 + h.y0 as f64) * s,
+            );
+            let (x1, y1) = (
+                ox as f64 + (h.x1 as f64 + 1.0) * s,
+                oy as f64 + (192.0 + h.y1 as f64 + 1.0) * s,
+            );
+            draw_rect(
+                &mut buf[..],
+                ww,
+                wh,
+                (x0 as i32, y0 as i32, x1 as i32, y1 as i32),
+                (s * 1.5).max(3.0) as i32,
+            );
         }
         if self.arrow_debug {
             let s = l.scale;
@@ -247,8 +301,14 @@ impl App {
                     crate::arrows::ArrowDir::Up => 0x00FF_E020,
                     crate::arrows::ArrowDir::Down => 0x0020_E040,
                 };
-                let (x0, y0) = ((ox as f64 + a.rect.x0 as f64 * s) as i32, (oy as f64 + (192.0 + a.rect.y0 as f64) * s) as i32);
-                let (x1, y1) = ((ox as f64 + (a.rect.x1 as f64 + 1.0) * s) as i32, (oy as f64 + (192.0 + a.rect.y1 as f64 + 1.0) * s) as i32);
+                let (x0, y0) = (
+                    (ox as f64 + a.rect.x0 as f64 * s) as i32,
+                    (oy as f64 + (192.0 + a.rect.y0 as f64) * s) as i32,
+                );
+                let (x1, y1) = (
+                    (ox as f64 + (a.rect.x1 as f64 + 1.0) * s) as i32,
+                    (oy as f64 + (192.0 + a.rect.y1 as f64 + 1.0) * s) as i32,
+                );
                 for k in 0..3 {
                     for x in x0 + k..x1 - k {
                         for y in [y0 + k, y1 - 1 - k] {
@@ -270,7 +330,14 @@ impl App {
         if let Some((cx, cy)) = self.pad_cursor {
             let x = ox as f64 + (cx as f64 + 0.5) * l.scale;
             let y = oy as f64 + (192.0 + cy as f64 + 0.5) * l.scale;
-            draw_cross(&mut buf[..], ww, wh, x as i32, y as i32, (l.scale * 4.0).max(5.0) as i32);
+            draw_cross(
+                &mut buf[..],
+                ww,
+                wh,
+                x as i32,
+                y as i32,
+                (l.scale * 4.0).max(5.0) as i32,
+            );
         }
         let _ = buf.present();
     }
@@ -303,7 +370,11 @@ fn draw_rect(buf: &mut [u32], w: usize, h: usize, r: (i32, i32, i32, i32), t: i3
         }
     };
     for k in 0..t + 2 {
-        let c = if k == 0 || k == t + 1 { 0x0000_0000 } else { 0x00FF_FFFF };
+        let c = if k == 0 || k == t + 1 {
+            0x0000_0000
+        } else {
+            0x00FF_FFFF
+        };
         let (x0, y0, x1, y1) = (r.0 + k, r.1 + k, r.2 - 1 - k, r.3 - 1 - k);
         for x in x0..=x1 {
             put(x, y0, c);
@@ -367,7 +438,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Focused(f) => self.focused = f,
             WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(code) = event.physical_key else { return };
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
                 let pressed = event.state == ElementState::Pressed;
                 if code == KeyCode::F11 && pressed && !event.repeat {
                     if let Some(w) = &self.window {
@@ -388,7 +461,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => self.mouse = position,
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
                 if state == ElementState::Pressed {
                     if let Some(w) = &self.window {
                         let sz = w.inner_size();
@@ -416,7 +493,11 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         if now >= self.next_frame {
             // Audio-aware pacing: when the queue is running low, emulate an extra frame.
-            let low = self.audio.as_ref().map(|a| a.queued() < 1100).unwrap_or(false);
+            let low = self
+                .audio
+                .as_ref()
+                .map(|a| a.queued() < 1100)
+                .unwrap_or(false);
             self.step_frame();
             self.next_frame += period;
             if low && now + period < self.next_frame + period {

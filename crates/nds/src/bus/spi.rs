@@ -15,7 +15,11 @@ pub fn crc16(data: &[u8], init: u16) -> u16 {
     for &b in data {
         crc ^= b as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xA001 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xA001
+            } else {
+                crc >> 1
+            };
         }
     }
     crc as u16
@@ -351,7 +355,9 @@ impl Rtc {
             // NDS_RTC_FIXED[=unix seconds] makes runs deterministic
             static FIXED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
             if let Some(v) = *FIXED.get_or_init(|| {
-                std::env::var("NDS_RTC_FIXED").ok().map(|v| v.trim().parse().unwrap_or(1_700_000_000))
+                std::env::var("NDS_RTC_FIXED")
+                    .ok()
+                    .map(|v| v.trim().parse().unwrap_or(1_700_000_000))
             }) {
                 return v;
             }
@@ -403,8 +409,32 @@ impl Rtc {
                 1 => ([self.status2, 0, 0, 0, 0, 0, 0, 0], 1),
                 2 => self.time_bytes(true),
                 3 => self.time_bytes(false),
-                4 => ([self.alarm1[0], self.alarm1[1], self.alarm1[2], 0, 0, 0, 0, 0], 3),
-                5 => ([self.alarm2[0], self.alarm2[1], self.alarm2[2], 0, 0, 0, 0, 0], 3),
+                4 => (
+                    [
+                        self.alarm1[0],
+                        self.alarm1[1],
+                        self.alarm1[2],
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                    3,
+                ),
+                5 => (
+                    [
+                        self.alarm2[0],
+                        self.alarm2[1],
+                        self.alarm2[2],
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                    3,
+                ),
                 6 => ([self.adjust, 0, 0, 0, 0, 0, 0, 0], 1),
                 _ => ([self.free, 0, 0, 0, 0, 0, 0, 0], 1),
             };
@@ -587,7 +617,10 @@ mod tests {
             })
             .collect();
         // Rising crossings of the mid level, as the SDK classifier counts them (about a quarter of the samples for white noise).
-        let rising = samples.windows(2).filter(|w| w[0] <= 0x80 && w[1] > 0x80).count();
+        let rising = samples
+            .windows(2)
+            .filter(|w| w[0] <= 0x80 && w[1] > 0x80)
+            .count();
         assert!((200..=320).contains(&rising), "rising crossings {rising}");
         // Aperiodic: the spacing of the crossings is not one repeated value (a square wave is).
         let mut gaps = std::collections::BTreeSet::new();
@@ -611,7 +644,11 @@ mod tests {
 
     fn rtc_send(rtc: &mut Rtc, byte: u8, msb_first: bool) {
         for i in 0..8 {
-            let bit = if msb_first { (byte >> (7 - i)) & 1 } else { (byte >> i) & 1 } as u16;
+            let bit = if msb_first {
+                (byte >> (7 - i)) & 1
+            } else {
+                (byte >> i) & 1
+            } as u16;
             rtc.write(0x0004 | 0x10 | 0x20 | 0x40 | bit, !0);
             rtc.write(0x0004 | 0x10 | 0x20 | 0x40 | bit | 2, !0);
         }
@@ -661,13 +698,34 @@ mod touch_tests {
     #[test]
     fn calibration_maps_every_pixel_back() {
         let mut s = Spi::new();
-        for &(x, y) in &[(0u8, 0u8), (1, 1), (32, 32), (100, 50), (128, 96), (224, 160), (255, 191), (255, 0), (0, 191)] {
+        for &(x, y) in &[
+            (0u8, 0u8),
+            (1, 1),
+            (32, 32),
+            (100, 50),
+            (128, 96),
+            (224, 160),
+            (255, 191),
+            (255, 0),
+            (0, 191),
+        ] {
             s.touch = Some((x, y));
             let ax = convert(&mut s, 0xD0);
             let ay = convert(&mut s, 0x90);
-            assert_eq!(calibrated(ax, CAL_ADC1.0, CAL_SCR1.0, CAL_ADC2.0, CAL_SCR2.0), x as i32, "x of ({x},{y})");
-            assert_eq!(calibrated(ay, CAL_ADC1.1, CAL_SCR1.1, CAL_ADC2.1, CAL_SCR2.1), y as i32, "y of ({x},{y})");
-            assert!(ax > 0 && ay < 0xFFF, "pen-down values must not look like pen-up");
+            assert_eq!(
+                calibrated(ax, CAL_ADC1.0, CAL_SCR1.0, CAL_ADC2.0, CAL_SCR2.0),
+                x as i32,
+                "x of ({x},{y})"
+            );
+            assert_eq!(
+                calibrated(ay, CAL_ADC1.1, CAL_SCR1.1, CAL_ADC2.1, CAL_SCR2.1),
+                y as i32,
+                "y of ({x},{y})"
+            );
+            assert!(
+                ax > 0 && ay < 0xFFF,
+                "pen-down values must not look like pen-up"
+            );
         }
     }
 

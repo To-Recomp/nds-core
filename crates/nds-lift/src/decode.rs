@@ -299,7 +299,11 @@ pub fn decode_arm(raw: u32, addr: u32, v5: bool) -> Insn {
         ArmOp::Branch => {
             let off = (((raw << 8) as i32) >> 6) as u32;
             let t = addr.wrapping_add(8).wrapping_add(off);
-            flow = if raw & (1 << 24) != 0 { Flow::Call(t) } else { Flow::Jump(t) };
+            flow = if raw & (1 << 24) != 0 {
+                Flow::Call(t)
+            } else {
+                Flow::Jump(t)
+            };
         }
         ArmOp::Swi => flow = Flow::Swi,
         ArmOp::Cp15 => barrier = raw & (1 << 20) == 0,
@@ -308,7 +312,11 @@ pub fn decode_arm(raw: u32, addr: u32, v5: bool) -> Insn {
             if rd == 15 && !(8..=11).contains(&opc) {
                 let imm = raw & (1 << 25) != 0;
                 let regshift = !imm && raw & 0x10 != 0;
-                flow = if opc == 4 && rn == 15 && !imm && !regshift && raw & 0xFF0 == 0x100 { Flow::Table } else { Flow::Indirect };
+                flow = if opc == 4 && rn == 15 && !imm && !regshift && raw & 0xFF0 == 0x100 {
+                    Flow::Table
+                } else {
+                    Flow::Indirect
+                };
             }
         }
         ArmOp::Half => {
@@ -329,10 +337,20 @@ pub fn decode_arm(raw: u32, addr: u32, v5: bool) -> Insn {
             if load && rn == 15 && raw & (1 << 25) == 0 && pre && !wb {
                 let off = raw & 0xFFF;
                 let a = addr.wrapping_add(8);
-                lit = Some(if up { a.wrapping_add(off) } else { a.wrapping_sub(off) } & !3);
+                lit = Some(
+                    if up {
+                        a.wrapping_add(off)
+                    } else {
+                        a.wrapping_sub(off)
+                    } & !3,
+                );
             }
             if load && rd == 15 {
-                flow = if rn == 15 && raw & (1 << 25) != 0 && pre && up && raw & 0xFF0 == 0x100 { Flow::Table } else { Flow::Indirect };
+                flow = if rn == 15 && raw & (1 << 25) != 0 && pre && up && raw & 0xFF0 == 0x100 {
+                    Flow::Table
+                } else {
+                    Flow::Indirect
+                };
             }
             if weird_wb(raw) {
                 flow = Flow::Indirect;
@@ -349,7 +367,18 @@ pub fn decode_arm(raw: u32, addr: u32, v5: bool) -> Insn {
         ArmOp::Blx => flow = Flow::IndirectCall,
         _ => {}
     }
-    Insn { addr, raw, raw2: 0, size: 4, thumb: false, cond, op: Op::A(op), flow, lit, barrier }
+    Insn {
+        addr,
+        raw,
+        raw2: 0,
+        size: 4,
+        thumb: false,
+        cond,
+        op: Op::A(op),
+        flow,
+        lit,
+        barrier,
+    }
 }
 
 /// Decode the Thumb halfword at `addr`; `next` is the following halfword if it is in the same page.
@@ -370,7 +399,13 @@ pub fn decode_thumb(i: u32, addr: u32, v5: bool, next: Option<u32>) -> Insn {
                         flow = Flow::Indirect;
                     }
                 }
-                3 => flow = if i & 0x80 != 0 { Flow::IndirectCall } else { Flow::Indirect },
+                3 => {
+                    flow = if i & 0x80 != 0 {
+                        Flow::IndirectCall
+                    } else {
+                        Flow::Indirect
+                    }
+                }
                 _ => {}
             }
         }
@@ -407,20 +442,44 @@ pub fn decode_thumb(i: u32, addr: u32, v5: bool, next: Option<u32>) -> Insn {
                     op = ThumbOp::BlFused;
                     size = 4;
                     raw2 = s;
-                    flow = Flow::Call(if st == ThumbOp::BlSuffix { t | 1 } else { t & !3 });
+                    flow = Flow::Call(if st == ThumbOp::BlSuffix {
+                        t | 1
+                    } else {
+                        t & !3
+                    });
                 }
             }
         }
         _ => {}
     }
-    Insn { addr, raw: i, raw2, size, thumb: true, cond, op: Op::T(op), flow, lit, barrier: false }
+    Insn {
+        addr,
+        raw: i,
+        raw2,
+        size,
+        thumb: true,
+        cond,
+        op: Op::T(op),
+        flow,
+        lit,
+        barrier: false,
+    }
 }
 
 /// Convenience for tests and tools: decode from a byte slice view.
-pub fn decode_at(read16: impl Fn(u32) -> Option<u16>, addr: u32, thumb: bool, v5: bool) -> Option<Insn> {
+pub fn decode_at(
+    read16: impl Fn(u32) -> Option<u16>,
+    addr: u32,
+    thumb: bool,
+    v5: bool,
+) -> Option<Insn> {
     if thumb {
         let i = read16(addr)? as u32;
-        let next = if (addr & 0xFFF) < 0xFFE { read16(addr + 2).map(|x| x as u32) } else { None };
+        let next = if (addr & 0xFFF) < 0xFFE {
+            read16(addr + 2).map(|x| x as u32)
+        } else {
+            None
+        };
         Some(decode_thumb(i, addr, v5, next))
     } else {
         let lo = read16(addr)? as u32;
@@ -457,7 +516,10 @@ mod tests {
         assert_eq!(i.lit, Some(0x100 + 8 + 0x10));
         assert_eq!(decode_arm(0xE79F_F100, 0x100, true).flow, Flow::Table); // ldr pc, [pc, r0, lsl #2]
         assert_eq!(decode_arm(0xE08F_F100, 0x100, true).flow, Flow::Table); // add pc, pc, r0, lsl #2
-        assert_eq!(decode_arm(0xE12F_FF30, 0x100, true).flow, Flow::IndirectCall); // blx r0
+        assert_eq!(
+            decode_arm(0xE12F_FF30, 0x100, true).flow,
+            Flow::IndirectCall
+        ); // blx r0
         assert_eq!(decode_arm(0xE12F_FF30, 0x100, false).flow, Flow::Stop);
     }
 

@@ -45,7 +45,15 @@ pub struct RamWindowSpec {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_blocks: None, heuristics: true, blocks_per_file: 600, overlays: true, arm7: true, only: None, ram_windows: Vec::new() }
+        Options {
+            max_blocks: None,
+            heuristics: true,
+            blocks_per_file: 600,
+            overlays: true,
+            arm7: true,
+            only: None,
+            ram_windows: Vec::new(),
+        }
     }
 }
 
@@ -142,7 +150,11 @@ impl Src {
     fn page_hash(&self, page: u32) -> u64 {
         let mut buf = [0u8; PAGE as usize];
         let off = page.wrapping_sub(self.base) as usize;
-        let mem = if self.ctx.is_empty() { &self.code } else { &self.ctx };
+        let mem = if self.ctx.is_empty() {
+            &self.code
+        } else {
+            &self.ctx
+        };
         if off < mem.len() {
             let n = (mem.len() - off).min(PAGE as usize);
             buf[..n].copy_from_slice(&mem[off..off + n]);
@@ -366,13 +378,22 @@ fn lift_all(srcs: &[Src], opts: &Options, report: &mut Report) -> Vec<Item> {
     let mut items = Vec::new();
     for s in srcs {
         let t0 = Instant::now();
-        let img = Image { name: s.name.clone(), base: s.base, data: s.code.clone(), v5: !s.cpu7 };
+        let img = Image {
+            name: s.name.clone(),
+            base: s.base,
+            data: s.code.clone(),
+            v5: !s.cpu7,
+        };
         // Only the pointers into this image's range are useful as extra candidates.
         let (lo, hi) = (s.base, s.base.wrapping_add(s.code.len() as u32));
         let extra: Vec<u32> = if opts.heuristics {
             let list = &ptrs[s.cpu7 as usize];
             let a = list.partition_point(|&w| (w & !1) < lo);
-            list[a..].iter().copied().take_while(|&w| (w & !1) < hi).collect()
+            list[a..]
+                .iter()
+                .copied()
+                .take_while(|&w| (w & !1) < hi)
+                .collect()
         } else {
             Vec::new()
         };
@@ -417,14 +438,27 @@ fn lift_all(srcs: &[Src], opts: &Options, report: &mut Report) -> Vec<Item> {
             if page < s.base && !s.ram_window {
                 continue;
             }
-            let hash = if s.ram_window { fnv1a64(&s.code) } else { *hashes.entry(page).or_insert_with(|| s.page_hash(page)) };
+            let hash = if s.ram_window {
+                fnv1a64(&s.code)
+            } else {
+                *hashes.entry(page).or_insert_with(|| s.page_hash(page))
+            };
             if !seen.insert((s.cpu7, b.pc, hash)) {
                 continue;
             }
-            let alt_hash = s.alt_pages.iter().find(|(p, _)| *p == page).map(|(_, h)| *h);
+            let alt_hash = s
+                .alt_pages
+                .iter()
+                .find(|(p, _)| *p == page)
+                .map(|(_, h)| *h);
             ir.blocks_emitted += 1;
             ir.lifted_bytes += b.bytes() as usize;
-            items.push(Item { cpu7: s.cpu7, spec: b, hash, alt_hash });
+            items.push(Item {
+                cpu7: s.cpu7,
+                spec: b,
+                hash,
+                alt_hash,
+            });
         }
         ir.discover_ms = t0.elapsed().as_millis();
         report.insns += ir.arm_insns + ir.thumb_insns;
@@ -455,7 +489,10 @@ pub fn parse_coverage(text: &str) -> Result<HashSet<u32>, String> {
         }
         let bad = || format!("coverage line {}: want `start end a|t`", n + 1);
         let mut it = line.split_whitespace();
-        let hex = |t: Option<&str>| t.and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok()).ok_or_else(bad);
+        let hex = |t: Option<&str>| {
+            t.and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok())
+                .ok_or_else(bad)
+        };
         let (a, b) = (hex(it.next())?, hex(it.next())?);
         let thumb = match it.next() {
             Some("a") => false,
@@ -493,8 +530,16 @@ pub fn gba_sources(rom: &[u8], opts: &Options) -> Vec<Src> {
     }];
     for w in &opts.ram_windows {
         let o = (w.rom_addr & 0x01FF_FFFF) as usize;
-        let Some(code) = rom.get(o..o + w.len as usize) else { continue };
-        let entries = opts.only.iter().flatten().copied().filter(|e| (e & !1).wrapping_sub(w.addr) < w.len).collect();
+        let Some(code) = rom.get(o..o + w.len as usize) else {
+            continue;
+        };
+        let entries = opts
+            .only
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|e| (e & !1).wrapping_sub(w.addr) < w.len)
+            .collect();
         v.push(Src {
             cpu7: true,
             name: format!("ram{:08x}", w.addr),
@@ -517,18 +562,34 @@ pub fn parse_ram_windows(text: &str) -> Result<Vec<RamWindowSpec>, String> {
     let mut v = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap().trim();
-        let Some(rest) = line.strip_prefix("ram ") else { continue };
+        let Some(rest) = line.strip_prefix("ram ") else {
+            continue;
+        };
         let bad = || format!("coverage line {}: want `ram ADDR LEN ROMADDR`", n + 1);
-        let nums: Vec<u32> = rest.split_whitespace().map(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).map_err(|_| bad())).collect::<Result<_, _>>()?;
+        let nums: Vec<u32> = rest
+            .split_whitespace()
+            .map(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).map_err(|_| bad()))
+            .collect::<Result<_, _>>()?;
         match nums[..] {
-            [addr, len, rom_addr] if addr >> 24 == 3 && rom_addr >> 24 == 8 && len > 0 => v.push(RamWindowSpec { addr, len, rom_addr }),
+            [addr, len, rom_addr] if addr >> 24 == 3 && rom_addr >> 24 == 8 && len > 0 => {
+                v.push(RamWindowSpec {
+                    addr,
+                    len,
+                    rom_addr,
+                })
+            }
             _ => return Err(bad()),
         }
     }
     Ok(v)
 }
 
-fn generate_srcs(srcs: Vec<Src>, out_dir: &Path, opts: &Options, target: &Target) -> io::Result<Report> {
+fn generate_srcs(
+    srcs: Vec<Src>,
+    out_dir: &Path,
+    opts: &Options,
+    target: &Target,
+) -> io::Result<Report> {
     std::fs::create_dir_all(out_dir)?;
     let mut report = Report::default();
     let t0 = Instant::now();
@@ -560,10 +621,18 @@ fn generate_srcs(srcs: Vec<Src>, out_dir: &Path, opts: &Options, target: &Target
     let mut tables: [Vec<Entry>; 2] = [Vec::new(), Vec::new()];
     for (fi, it) in items.iter().enumerate() {
         let t = &mut tables[it.cpu7 as usize];
-        t.push(Entry { pc: it.spec.pc, hash: it.hash, func: fi });
+        t.push(Entry {
+            pc: it.spec.pc,
+            hash: it.hash,
+            func: fi,
+        });
         if let Some(h) = it.alt_hash {
             if h != it.hash {
-                t.push(Entry { pc: it.spec.pc, hash: h, func: fi });
+                t.push(Entry {
+                    pc: it.spec.pc,
+                    hash: h,
+                    func: fi,
+                });
             }
         }
     }
@@ -607,23 +676,43 @@ fn generate_srcs(srcs: Vec<Src>, out_dir: &Path, opts: &Options, target: &Target
         s.push_str("use nds::cpu::{Cpu, Mem};\nuse super::{rt, LiftBus, LiftFn};\n");
         for &fi in &funcs_in_chunk[ci] {
             let it = &items[fi];
-            let blk = Block { insns: &it.spec.insns, next: it.spec.next };
-            s.push_str(&emit_block(&format!("b{fi}"), &blk, !it.cpu7, target.charge_taken, target.yield_checks));
+            let blk = Block {
+                insns: &it.spec.insns,
+                next: it.spec.next,
+            };
+            s.push_str(&emit_block(
+                &format!("b{fi}"),
+                &blk,
+                !it.cpu7,
+                target.charge_taken,
+                target.yield_checks,
+            ));
         }
         let _ = write!(s, "pub static T: [(u32,u64,LiftFn);{}] = [\n", table.len());
         for en in table {
             let owner = chunk_of_func[en.func];
             if owner == ci {
-                let _ = writeln!(s, "({:#x},{:#x},b{}::<LiftBus> as LiftFn),", en.pc, en.hash, en.func);
+                let _ = writeln!(
+                    s,
+                    "({:#x},{:#x},b{}::<LiftBus> as LiftFn),",
+                    en.pc, en.hash, en.func
+                );
             } else {
-                let _ = writeln!(s, "({:#x},{:#x},super::chunk_{:03}::b{}::<LiftBus> as LiftFn),", en.pc, en.hash, owner, en.func);
+                let _ = writeln!(
+                    s,
+                    "({:#x},{:#x},super::chunk_{:03}::b{}::<LiftBus> as LiftFn),",
+                    en.pc, en.hash, owner, en.func
+                );
             }
         }
         s.push_str("];\n");
         total_src += s.len();
         std::fs::write(out_dir.join(format!("chunk_{ci:03}.rs")), &s)?;
         let first = &table[0];
-        firsts[*cpu7 as usize].push(format!("({:#x},{:#x},&chunk_{ci:03}::T)", first.pc, first.hash));
+        firsts[*cpu7 as usize].push(format!(
+            "({:#x},{:#x},&chunk_{ci:03}::T)",
+            first.pc, first.hash
+        ));
         let _ = writeln!(
             root,
             "#[allow(unused_variables, unused_mut, unused_parens, unused_imports, clippy::all)]\nmod chunk_{ci:03} {{ include!(\"chunk_{ci:03}.rs\"); }}"
@@ -631,7 +720,11 @@ fn generate_srcs(srcs: Vec<Src>, out_dir: &Path, opts: &Options, target: &Target
     }
     root.push_str("type Chunk = &'static [(u32, u64, LiftFn)];\n");
     for (n, name) in [(0usize, "ARM9"), (1, "ARM7")] {
-        let _ = writeln!(root, "static {name}: [(u32, u64, Chunk); {}] = [", firsts[n].len());
+        let _ = writeln!(
+            root,
+            "static {name}: [(u32, u64, Chunk); {}] = [",
+            firsts[n].len()
+        );
         for f in &firsts[n] {
             let _ = writeln!(root, "{f},");
         }
@@ -700,7 +793,11 @@ pub fn lookup(arm7: bool, pc: u32, page_hash: u64) -> Option<LiftFn> {
     let mut top = String::new();
     top.push_str("// @generated by nds-lift from copyrighted ROM data: never commit.\n");
     top.push_str("#[allow(unused_imports)]\nuse nds::cpu::{Cpu, Mem};\n");
-    let _ = writeln!(top, "type LiftBus = {};\ntype LiftFn = {};", target.bus, target.block_fn);
+    let _ = writeln!(
+        top,
+        "type LiftBus = {};\ntype LiftFn = {};",
+        target.bus, target.block_fn
+    );
     top.push_str(RT_SOURCE);
     top.push_str("include!(\"chunks.rs\");\n");
     top.push_str(
@@ -724,7 +821,13 @@ impl Default for Lifted {
         let ws: Vec<&Src> = srcs.iter().filter(|s| s.ram_window).collect();
         let _ = writeln!(top, "static RAM_WINDOWS: &[gba::RamWindow] = &[");
         for w in ws {
-            let _ = writeln!(top, "gba::RamWindow {{ start: {:#x}, len: {:#x}, hash: {:#x} }},", w.base, w.code.len(), fnv1a64(&w.code));
+            let _ = writeln!(
+                top,
+                "gba::RamWindow {{ start: {:#x}, len: {:#x}, hash: {:#x} }},",
+                w.base,
+                w.code.len(),
+                fnv1a64(&w.code)
+            );
         }
         top.push_str("];\n");
     }
@@ -757,10 +860,17 @@ mod tests {
 
     #[test]
     fn coverage_runs_expand_to_instruction_addresses_with_the_thumb_bit() {
-        let set = parse_coverage("08000000 0800000c a # three ARM insns... four\n08000100 08000104 t\n\n").unwrap();
+        let set = parse_coverage(
+            "08000000 0800000c a # three ARM insns... four\n08000100 08000104 t\n\n",
+        )
+        .unwrap();
         assert_eq!(set.len(), 4 + 3);
-        assert!(set.contains(&0x0800_0000) && set.contains(&0x0800_000C) && !set.contains(&0x0800_0010));
-        assert!(set.contains(&0x0800_0101) && set.contains(&0x0800_0105) && !set.contains(&0x0800_0100));
+        assert!(
+            set.contains(&0x0800_0000) && set.contains(&0x0800_000C) && !set.contains(&0x0800_0010)
+        );
+        assert!(
+            set.contains(&0x0800_0101) && set.contains(&0x0800_0105) && !set.contains(&0x0800_0100)
+        );
         assert!(parse_coverage("08000000 08000004").is_err());
         assert!(parse_coverage("zz 08000004 a").is_err());
     }
@@ -774,7 +884,9 @@ mod tests {
         }
         rom.resize(0x2000, 0);
         let dir = std::env::temp_dir().join(format!("nds-lift-only-{}", std::process::id()));
-        let all = generate_gba(&rom, &dir, &Options::default()).unwrap().blocks;
+        let all = generate_gba(&rom, &dir, &Options::default())
+            .unwrap()
+            .blocks;
         assert!(all >= 1);
         let mut o = Options::default();
         o.only = Some(HashSet::new());
@@ -787,9 +899,22 @@ mod tests {
     #[test]
     fn ram_windows_parse_and_lift_the_rom_copy_under_the_window_hash() {
         let text = "08000000 08000004 a\n03000000 03000004 a\nram 03000000 8 08000100 # copied by the game\n";
-        assert_eq!(parse_ram_windows(text).unwrap(), vec![RamWindowSpec { addr: 0x0300_0000, len: 8, rom_addr: 0x0800_0100 }]);
-        assert!(parse_coverage(text).unwrap().contains(&0x0300_0000), "RAM runs are covered addresses, the ram line is not an error");
-        assert!(parse_ram_windows("ram 08000000 8 08000100").is_err() && parse_ram_windows("ram 03000000 8").is_err());
+        assert_eq!(
+            parse_ram_windows(text).unwrap(),
+            vec![RamWindowSpec {
+                addr: 0x0300_0000,
+                len: 8,
+                rom_addr: 0x0800_0100
+            }]
+        );
+        assert!(
+            parse_coverage(text).unwrap().contains(&0x0300_0000),
+            "RAM runs are covered addresses, the ram line is not an error"
+        );
+        assert!(
+            parse_ram_windows("ram 08000000 8 08000100").is_err()
+                && parse_ram_windows("ram 03000000 8").is_err()
+        );
         // ROM at 0x100 holds the routine `mov r0,#1 ; b .`; the game copies it to 0x03000000
         let mut rom = vec![0u8; 0x2000];
         for (i, w) in [0xE3A0_0001u32, 0xEAFF_FFFE].iter().enumerate() {
@@ -803,9 +928,17 @@ mod tests {
         let lifted = std::fs::read_to_string(dir.join("lifted.rs")).unwrap();
         let hash = fnv1a64(&rom[0x100..0x108]);
         assert!(blocks >= 1, "the RAM block is lifted");
-        assert!(lifted.contains(&format!("gba::RamWindow {{ start: 0x3000000, len: 0x8, hash: {hash:#x} }}")), "{lifted}");
+        assert!(
+            lifted.contains(&format!(
+                "gba::RamWindow {{ start: 0x3000000, len: 0x8, hash: {hash:#x} }}"
+            )),
+            "{lifted}"
+        );
         let chunk = std::fs::read_to_string(dir.join("chunk_000.rs")).unwrap();
-        assert!(chunk.contains(&format!("(0x3000000,{hash:#x},")), "block keyed by the window hash: {chunk}");
+        assert!(
+            chunk.contains(&format!("(0x3000000,{hash:#x},")),
+            "block keyed by the window hash: {chunk}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

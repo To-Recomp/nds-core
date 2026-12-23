@@ -74,12 +74,21 @@ pub fn run(rom: &rom::Rom, rom_bytes: &[u8], frames: usize, opts: &gen::Options)
             100.0 * a.hit[c] as f64 / managed.max(1) as f64
         );
     }
-    for (title, m) in [("no block at pc", &a.no_block), ("page content differs from image", &a.bad_page)] {
+    for (title, m) in [
+        ("no block at pc", &a.no_block),
+        ("page content differs from image", &a.bad_page),
+    ] {
         let mut v: Vec<_> = m.iter().collect();
         v.sort_by_key(|x| std::cmp::Reverse(*x.1));
         let _ = writeln!(s, "top misses, {title}:");
         for ((c, pc), n) in v.iter().take(12) {
-            let _ = writeln!(s, "  arm{} {:#010x}: {}", if *c == 0 { 9 } else { 7 }, pc, n);
+            let _ = writeln!(
+                s,
+                "  arm{} {:#010x}: {}",
+                if *c == 0 { 9 } else { 7 },
+                pc,
+                n
+            );
         }
     }
     let _ = CpuId::Arm9;

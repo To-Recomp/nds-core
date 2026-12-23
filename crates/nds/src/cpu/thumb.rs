@@ -40,8 +40,16 @@ impl Cpu {
                 // add/sub
                 let rd = (i & 7) as usize;
                 let a = self.r[((i >> 3) & 7) as usize];
-                let b = if i & 0x400 != 0 { (i >> 6) & 7 } else { self.r[((i >> 6) & 7) as usize] };
-                self.r[rd] = if i & 0x200 != 0 { self.subs(a, b) } else { self.adds(a, b) };
+                let b = if i & 0x400 != 0 {
+                    (i >> 6) & 7
+                } else {
+                    self.r[((i >> 6) & 7) as usize]
+                };
+                self.r[rd] = if i & 0x200 != 0 {
+                    self.subs(a, b)
+                } else {
+                    self.adds(a, b)
+                };
             }
             4..=7 => {
                 let rd = ((i >> 8) & 7) as usize;
@@ -75,7 +83,8 @@ impl Cpu {
             10 | 11 => {
                 // load/store register offset
                 let rd = (i & 7) as usize;
-                let addr = self.r[((i >> 3) & 7) as usize].wrapping_add(self.r[((i >> 6) & 7) as usize]);
+                let addr =
+                    self.r[((i >> 3) & 7) as usize].wrapping_add(self.r[((i >> 6) & 7) as usize]);
                 match (i >> 9) & 7 {
                     0 => self.str32(m, addr, self.r[rd]),
                     1 => self.str16(m, addr, self.r[rd]),
@@ -141,7 +150,11 @@ impl Cpu {
             22 => {
                 if i & 0x0F00 == 0 {
                     let off = (i & 0x7F) << 2;
-                    self.r[13] = if i & 0x80 != 0 { self.r[13].wrapping_sub(off) } else { self.r[13].wrapping_add(off) };
+                    self.r[13] = if i & 0x80 != 0 {
+                        self.r[13].wrapping_sub(off)
+                    } else {
+                        self.r[13].wrapping_add(off)
+                    };
                 } else if i & 0x0600 == 0x0400 {
                     self.thumb_pushpop(m, i);
                 } else if self.v5 && i & 0xFF00 == 0xBE00 {
@@ -332,10 +345,18 @@ impl Cpu {
         let list = i & 0xFF;
         let base = self.r[rb];
         let load = i & 0x0800 != 0;
-        let (mut run, nbytes) = if list == 0 { (if self.v5 { 0 } else { 0x100 }, 0x40) } else { (list, list.count_ones() * 4) };
+        let (mut run, nbytes) = if list == 0 {
+            (if self.v5 { 0 } else { 0x100 }, 0x40)
+        } else {
+            (list, list.count_ones() * 4)
+        };
         let new_base = base.wrapping_add(nbytes);
         let mut addr = base & !3;
-        let first = if list != 0 { list.trailing_zeros() as usize } else { 16 };
+        let first = if list != 0 {
+            list.trailing_zeros() as usize
+        } else {
+            16
+        };
         let mut cnt = 0;
         if load {
             if list & (1 << rb) == 0 {
