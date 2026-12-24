@@ -210,15 +210,16 @@ fn bias_clipping_and_dma_mix() {
     a.tick(512);
     let mut o = vec![];
     a.drain(&mut o);
-    // 0x200 + 127*2 = 0x2FE
-    assert_eq!(o, vec![(0xFE * 64) as i16; 2]);
+    // 0x200 + 127*4 = 0x3FC
+    assert_eq!(o, vec![(0x1FC * 64) as i16; 2]);
     // clip high
     a.write_reg8(0x88, 0xFE);
     a.write_reg8(0x89, 0x03); // bias 0x3FE
     a.tick(512);
     let mut o = vec![];
     a.drain(&mut o);
-    assert_eq!(o, vec![(0x1FF * 64) as i16; 2]);
+    // 0x3FF, its lowest bit lost at the default 9-bit resolution
+    assert_eq!(o, vec![(0x1FE * 64) as i16; 2]);
     // clip low
     a.write_reg8(0x88, 0x00);
     a.write_reg8(0x89, 0x00);
@@ -296,4 +297,96 @@ fn bias_resolution_bits_do_not_offset_the_output() {
     let mut out = Vec::new();
     a.drain(&mut out);
     assert!(!out.is_empty() && out.iter().all(|&s| s == 0), "{out:?}");
+}
+
+fn mix_one(a: &mut Apu) -> i16 {
+    a.tick(512);
+    let mut o = vec![];
+    a.drain(&mut o);
+    assert_eq!(o[0], o[1], "mono: left and right agree");
+    o[0]
+}
+
+#[test]
+fn direct_sound_spans_the_whole_output_range_at_100_percent_and_half_of_it_at_50() {
+    // GBATEK, "Max Output Levels": each FIFO can span the FULL output range (+-0x200 around the bias).
+    for (h, scale) in [(0x04u8, 4i32), (0x00, 2)] {
+        let mut a = Apu::new();
+        a.write_reg8(0x84, 0x80);
+        a.write_reg8(0x82, h);
+        a.write_reg8(0x83, 0x03);
+        a.fifo_push(0, 0x7F7F7F7F);
+        a.timer_overflow(0);
+        assert_eq!(
+            mix_one(&mut a) as i32,
+            127 * scale * 64,
+            "A at {} %",
+            25 * scale
+        );
+        a.fifo_push(0, 0x80808080);
+        for _ in 0..4 {
+            a.timer_overflow(0);
+        }
+        assert_eq!(
+            mix_one(&mut a) as i32,
+            -128 * scale * 64,
+            "A at {} %",
+            25 * scale
+        );
+    }
+}
+
+#[test]
+fn a_psg_channel_spans_a_quarter_of_the_range_so_four_channels_and_a_fifo_balance_as_documented() {
+    // GBATEK: each of the four PSG channels can span a quarter of the output range (+-0x80), a FIFO the full range (+-0x200).
+    let mut a = on();
+    a.write_reg8(0x81, 0x11); // channel 1 only, L+R
+    a.write_reg8(0x62, 0x80);
+    a.write_reg8(0x63, 0xF0); // volume 15
+    a.write_reg8(0x64, 0x00);
+    a.write_reg8(0x65, 0x87);
+    let psg = mix_one(&mut a) as i32 / 64;
+    assert!(
+        (0xF0..=0x100).contains(&psg),
+        "a full PSG channel swings {psg:#x}, documented 0x100"
+    );
+    let fifo = 2 * 127 * 4; // the swing of a FIFO between its extreme samples
+    assert!(
+        (fifo - 4 * psg).abs() <= 0x40,
+        "FIFO swing {fifo:#x} against four PSG channels {:#x}",
+        4 * psg
+    );
+    // the PSG volume bits scale it: 50 % and 25 %
+    for (bits, want) in [(1u8, psg / 2), (0, psg / 4)] {
+        a.write_reg8(0x82, bits);
+        assert_eq!(mix_one(&mut a) as i32 / 64, want, "PSG volume bits {bits}");
+    }
+}
+
+#[test]
+fn soundbias_resolution_bits_drop_low_bits_of_the_mix() {
+    // SOUNDBIAS bits 14-15: 9, 8, 7 or 6 bit amplitude. A FIFO at 50 % with sample 1 plays 2 (above bias 0x200): kept at 9 bit, gone at 8 bit.
+    for (res, want) in [(0u8, 2), (1, 0), (2, 0), (3, 0)] {
+        let mut a = Apu::new();
+        a.write_reg8(0x84, 0x80);
+        a.write_reg8(0x88, 0x00);
+        a.write_reg8(0x89, 0x02 | res << 6);
+        a.write_reg8(0x82, 0x00);
+        a.write_reg8(0x83, 0x03);
+        a.fifo_push(0, 0x01010101);
+        a.timer_overflow(0);
+        assert_eq!(mix_one(&mut a) as i32 / 64, want, "resolution {res}");
+    }
+    // 20 + 0x200 keeps its bit 2 at 8 bit (res 1 clears two bits: 0x214), loses it at 6 bit
+    for (res, want) in [(0u8, 20), (1, 20), (2, 16), (3, 16)] {
+        let mut a = Apu::new();
+        a.write_reg8(0x84, 0x80);
+        a.write_reg8(0x88, 0x00);
+        a.write_reg8(0x89, 0x02 | res << 6);
+        a.write_reg8(0x82, 0x00);
+        a.write_reg8(0x83, 0x03);
+        a.fifo_push(0, 0x0A0A0A0A);
+        a.timer_overflow(0);
+        assert_eq!(mix_one(&mut a) as i32 / 64, want, "resolution {res}");
+    }
 }

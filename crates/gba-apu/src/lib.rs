@@ -694,7 +694,10 @@ impl Apu {
                     sum += o;
                 }
             }
-            let mut v = ((sum * (vol as i32 + 1)) >> psg_shift) + (self.bias & 0x3FF) as i32;
+            // Output levels follow the hardware documentation (GBATEK, "Max Output Levels"): a Direct Sound FIFO spans the full 10-bit range
+            // (+-0x200: a signed byte times 4 at 100 %, times 2 at 50 %), a PSG channel a quarter of it (a 4-bit level times master volume
+            // 1..8 times 2: 0..0xF0 for the documented +-0x80), all channels add up and the sum is clipped to 0..0x3FF after the bias is added.
+            let mut v = ((sum * (vol as i32 + 1) * 2) >> psg_shift) + (self.bias & 0x3FF) as i32;
             for f in 0..2 {
                 let enr = (h_hi >> (4 * f)) & 1 != 0;
                 let enl = (h_hi >> (4 * f + 1)) & 1 != 0;
@@ -702,10 +705,12 @@ impl Apu {
                 if on {
                     let full = (h_lo >> (2 + f)) & 1 != 0;
                     let smp = self.fifo[f].cur as i32;
-                    v += if full { smp * 2 } else { smp };
+                    v += if full { smp * 4 } else { smp * 2 };
                 }
             }
-            side[s] = v.clamp(0, 0x3FF);
+            // SOUNDBIAS bits 14-15 pick the amplitude resolution: 9, 8, 7 or 6 bits of the 10-bit value (the low bit or bits are lost).
+            let lost = (self.bias >> 14 & 3) as u32 + 1;
+            side[s] = v.clamp(0, 0x3FF) & !((1 << lost) - 1);
         }
         self.out.push(((side[0] - 0x200) * 64) as i16);
         self.out.push(((side[1] - 0x200) * 64) as i16);
