@@ -108,7 +108,25 @@ pub struct Gba {
     /// Writes into the watched ranges (`watch_ram`), oldest first; those beyond `WATCH_LOG_MAX` are counted in `watch_dropped`, not kept.
     pub watch_log: Vec<WatchHit>,
     pub watch_dropped: u64,
+    /// Instruction addresses to log when the interpreter reaches them (`trap_pc`).
+    pc_traps: Vec<u32>,
+    pc_log: Vec<PcHit>,
+    pc_dropped: u64,
 }
+
+/// The CPU state at a trapped instruction, before it executes (see [`Gba::trap_pc`]).
+#[derive(Clone, Copy, Debug)]
+pub struct PcHit {
+    pub pc: u32,
+    pub thumb: bool,
+    pub r: [u32; 16],
+    pub cpsr: u32,
+    /// Bus cycle counter.
+    pub cycle: u64,
+}
+
+/// Most trapped instruction hits kept between two `Gba::take_pc_log` calls.
+pub const PC_LOG_MAX: usize = 4096;
 
 /// Most watched writes kept between two `Gba::take_watch_log` calls.
 pub const WATCH_LOG_MAX: usize = 65536;
@@ -149,6 +167,9 @@ impl Gba {
             slice_log: None,
             watch_log: Vec::new(),
             watch_dropped: 0,
+            pc_traps: Vec::new(),
+            pc_log: Vec::new(),
+            pc_dropped: 0,
         }
     }
 
@@ -162,6 +183,28 @@ impl Gba {
         self.bus.unwatch_ram();
         self.watch_log.clear();
         self.watch_dropped = 0;
+    }
+
+    /// Log the registers every time the instruction at `pc` is about to execute (the same address in ARM or Thumb state). While a trap
+    /// is set the machine runs on the interpreter (recompiled blocks do not stop at an instruction) and results stay identical.
+    pub fn trap_pc(&mut self, pc: u32) {
+        if !self.pc_traps.contains(&pc) {
+            self.pc_traps.push(pc);
+        }
+    }
+
+    pub fn untrap_pcs(&mut self) {
+        self.pc_traps.clear();
+        self.pc_log.clear();
+        self.pc_dropped = 0;
+    }
+
+    /// The trapped hits logged since the last call and how many later ones did not fit.
+    pub fn take_pc_log(&mut self) -> (Vec<PcHit>, u64) {
+        (
+            std::mem::take(&mut self.pc_log),
+            std::mem::take(&mut self.pc_dropped),
+        )
     }
 
     /// The writes logged since the last call and how many later ones did not fit.
@@ -341,6 +384,9 @@ impl Gba {
             slice_log: None,
             watch_log: Vec::new(),
             watch_dropped: 0,
+            pc_traps: Vec::new(),
+            pc_log: Vec::new(),
+            pc_dropped: 0,
         }
     }
 
@@ -441,7 +487,11 @@ impl Gba {
                 cpu.take_irq(bus);
             }
             let (pc, thumb) = (cpu.r[15], cpu.is_thumb());
-            if let Some(p) = self.provider.as_ref().filter(|_| !bus.is_watching()) {
+            if let Some(p) = self
+                .provider
+                .as_ref()
+                .filter(|_| !bus.is_watching() && self.pc_traps.is_empty())
+            {
                 let hash = if (0x0800_0000..0x0E00_0000).contains(&pc) {
                     let page = ((pc & 0x01FF_FFFF) >> 12) as usize;
                     self.page_hashes
@@ -507,6 +557,19 @@ impl Gba {
                     if let Some(w) = bits[thumb as usize].get_mut(i / 64) {
                         *w |= 1 << (i % 64);
                     }
+                }
+            }
+            if self.pc_traps.contains(&pc) {
+                if self.pc_log.len() >= PC_LOG_MAX {
+                    self.pc_dropped += 1;
+                } else {
+                    self.pc_log.push(PcHit {
+                        pc,
+                        thumb,
+                        r: cpu.r,
+                        cpsr: cpu.cpsr,
+                        cycle: bus.cycles,
+                    });
                 }
             }
             let c0 = bus.cycles;
@@ -830,5 +893,36 @@ mod tests {
         assert_eq!(g.bus.state_hash(), plain.bus.state_hash());
         g.unwatch_ram();
         assert!(!g.bus.is_watching());
+    }
+
+    #[test]
+    fn pc_trap_logs_the_registers_before_the_instruction_and_changes_nothing() {
+        // mov r0,#0x10 ; mov r1,#0x20 ; add r2,r0,r1 (trapped) ; b .
+        let prog = [0xE3A0_0010, 0xE3A0_1020, 0xE080_2001, 0xEAFF_FFFE];
+        let mut plain = Gba::new(rom(&prog), None);
+        plain.run_frame();
+        let mut g = Gba::new(rom(&prog), None);
+        g.trap_pc(0x0800_0008);
+        g.trap_pc(0x0800_0008);
+        g.run_frame();
+        let (hits, dropped) = g.take_pc_log();
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            hits.len(),
+            1,
+            "the address is trapped once, the program passes it once"
+        );
+        let h = &hits[0];
+        assert_eq!((h.pc, h.thumb), (0x0800_0008, false));
+        assert_eq!(
+            (h.r[0], h.r[1], h.r[2]),
+            (0x10, 0x20, 0),
+            "state before the add"
+        );
+        assert_eq!(g.cpu.r[2], 0x30);
+        assert_eq!(g.bus.state_hash(), plain.bus.state_hash());
+        g.untrap_pcs();
+        g.run_frame();
+        assert!(g.take_pc_log().0.is_empty());
     }
 }
