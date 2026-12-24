@@ -390,3 +390,57 @@ fn soundbias_resolution_bits_drop_low_bits_of_the_mix() {
         assert_eq!(mix_one(&mut a) as i32 / 64, want, "resolution {res}");
     }
 }
+
+#[test]
+fn mix_equation_with_hand_computed_samples() {
+    // out = (clip(bias + 4 or 2 * FIFO sample (per FIFO, per side) + PSG, 0..=0x3FF) & !1 at 9 bit - 0x200) * 64, the 16-bit range being the
+    // whole 10-bit DAC range (GBATEK "Max Output Levels"). Other emulators scale this down (mGBA: x 3/4 for headroom, audio.c `_applyBias`).
+    // SOUNDCNT_L (the master volume) scales the PSG only, never a FIFO.
+    let mix_lr = |a: &mut Apu| {
+        a.tick(512);
+        let mut o = vec![];
+        a.drain(&mut o);
+        (o[0] as i32, o[1] as i32)
+    };
+    for master in [0x00u8, 0x77] {
+        let mut a = Apu::new();
+        a.write_reg8(0x84, 0x80);
+        a.write_reg8(0x80, master);
+        a.write_reg8(0x82, 0x04); // A 100 %, B 50 %
+        a.write_reg8(0x83, 0x13); // A to L and R, B to R
+        a.fifo[0].cur = 100;
+        a.fifo[1].cur = -50;
+        // left: 0x200 + 100 * 4 = 0x390; right: 0x390 - 50 * 2 = 0x32C
+        assert_eq!(
+            mix_lr(&mut a),
+            ((0x390 - 0x200) * 64, (0x32C - 0x200) * 64),
+            "master volume bits {master:#x}"
+        );
+    }
+    let mut a = Apu::new();
+    a.write_reg8(0x84, 0x80);
+    a.write_reg8(0x82, 0x0C); // both 100 %
+    a.write_reg8(0x83, 0x33); // both to L and R
+    a.fifo[0].cur = 127;
+    a.fifo[1].cur = 127;
+    // 0x200 + 1016 clips to 0x3FF, the 9-bit resolution drops its low bit
+    assert_eq!(
+        mix_lr(&mut a),
+        (0x1FE * 64, 0x1FE * 64),
+        "clipped at the top"
+    );
+    a.fifo[0].cur = -128;
+    a.fifo[1].cur = -128;
+    assert_eq!(
+        mix_lr(&mut a),
+        (-0x200 * 64, -0x200 * 64),
+        "clipped at the bottom: exactly the 16-bit minimum"
+    );
+    a.fifo[0].cur = 64;
+    a.fifo[1].cur = -64;
+    assert_eq!(
+        mix_lr(&mut a),
+        (0, 0),
+        "opposite samples cancel to the bias level, silence"
+    );
+}

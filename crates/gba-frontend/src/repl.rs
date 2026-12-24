@@ -10,6 +10,9 @@
 //! watch ADDR [LEN]    log the writes into work RAM ADDR..ADDR+LEN (default 1 byte; ranges add up) during the following `run`s: the
 //!                     machine then runs on the interpreter (slower) and `run` adds one `hit` line per write (first 64) and one
 //!                     `writer` line per storing instruction (pc, Thumb flag, count, first lr); unwatch  clears the ranges
+//! trap PC...          log the registers each time the instruction at PC (hex, ARM or Thumb) is about to execute during the following `run`s
+//!                     (the machine runs on the interpreter): one `trap` line per hit (first 64) and one `trapped` line per address with its
+//!                     count; untrap  clears the addresses
 //! regs                CPU registers and CPSR
 //! snap NAME           keep the machine (CPU, bus, devices) under NAME;  restore NAME  goes back to it
 //! wav FILE            the audio produced since the last `wav` (or the start) as a 16-bit stereo WAV
@@ -66,6 +69,38 @@ fn watch_report(hits: &[gba::WatchHit], dropped: u64) -> String {
     s
 }
 
+/// `trap` lines for the first hits and one `trapped` line per address.
+fn pc_report(hits: &[gba::PcHit], dropped: u64) -> String {
+    use std::collections::BTreeMap;
+    use std::fmt::Write;
+    let mut s = String::new();
+    for h in hits.iter().take(64) {
+        let _ = write!(
+            s,
+            "\ntrap pc={:08x}{} cycle={} {} cpsr={:08x}",
+            h.pc,
+            if h.thumb { "t" } else { "a" },
+            h.cycle,
+            (0..15)
+                .map(|i| format!("r{i}={:08x}", h.r[i]))
+                .collect::<Vec<_>>()
+                .join(" "),
+            h.cpsr
+        );
+    }
+    let mut by: BTreeMap<u32, u64> = BTreeMap::new();
+    for h in hits {
+        *by.entry(h.pc).or_default() += 1;
+    }
+    for (pc, n) in by {
+        let _ = write!(s, "\ntrapped pc={pc:08x} count={n}");
+    }
+    if dropped > 0 {
+        let _ = write!(s, "\ntrap log full, {dropped} later hits dropped");
+    }
+    s
+}
+
 /// `make(save)` builds a machine (with its code provider) around the backup data, if any.
 pub fn run_repl(
     make: &dyn Fn(Option<Vec<u8>>) -> gba::Gba,
@@ -117,6 +152,8 @@ pub fn run_repl(
                 );
                 let (hits, dropped) = gba.take_watch_log();
                 text.push_str(&watch_report(&hits, dropped));
+                let (hits, dropped) = gba.take_pc_log();
+                text.push_str(&pc_report(&hits, dropped));
                 Ok(text)
             }
             "shot" => {
@@ -176,6 +213,19 @@ pub fn run_repl(
             }
             "unwatch" => {
                 gba.unwatch_ram();
+                Ok(String::new())
+            }
+            "trap" => {
+                if t.len() < 2 {
+                    return Err("trap PC...".into());
+                }
+                for a in &t[1..] {
+                    gba.trap_pc(num(a)?);
+                }
+                Ok(String::new())
+            }
+            "untrap" => {
+                gba.untrap_pcs();
                 Ok(String::new())
             }
             "regs" => {
@@ -288,5 +338,38 @@ mod tests {
             ]
         );
         assert_eq!(watch_report(&[], 0), "");
+    }
+
+    #[test]
+    fn pc_report_lists_registers_and_one_count_line_per_address() {
+        let h = |pc, thumb, r0| {
+            let mut r = [0u32; 16];
+            r[0] = r0;
+            r[14] = 0x0800_1235;
+            gba::PcHit {
+                pc,
+                thumb,
+                r,
+                cpsr: 0x3F,
+                cycle: 9,
+            }
+        };
+        let hits = [h(0x0800_4E94, true, 0x204C), h(0x0800_4E94, true, 0x1035)];
+        let r = pc_report(&hits, 1);
+        let lines: Vec<&str> = r.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            lines[0],
+            "trap pc=08004e94t cycle=9 r0=0000204c r1=00000000 r2=00000000 r3=00000000 r4=00000000 r5=00000000 r6=00000000 r7=00000000 \
+             r8=00000000 r9=00000000 r10=00000000 r11=00000000 r12=00000000 r13=00000000 r14=08001235 cpsr=0000003f"
+        );
+        assert!(lines[1].starts_with("trap pc=08004e94t cycle=9 r0=00001035"));
+        assert_eq!(
+            &lines[2..],
+            [
+                "trapped pc=08004e94 count=2",
+                "trap log full, 1 later hits dropped"
+            ]
+        );
+        assert_eq!(pc_report(&[], 0), "");
     }
 }
