@@ -10,6 +10,7 @@ pub mod headless;
 pub mod hotspot;
 pub mod input;
 pub mod link;
+pub mod player;
 pub mod resample;
 pub mod save;
 pub mod windowed;

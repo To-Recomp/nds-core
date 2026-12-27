@@ -66,7 +66,7 @@ fn real_main() -> Result<(), String> {
                 w.stats = true;
             }
             "--no-audio" => w.no_audio = true,
-            "--scale" => w.scale = val("--scale")?.parse().map_err(|_| "bad --scale")?,
+            "--scale" => w.scale = Some(val("--scale")?.parse().map_err(|_| "bad --scale")?),
             "--coverage" => h.coverage = Some(val("--coverage")?.into()),
             "--hash-log" => h.hash_log = Some(val("--hash-log")?.into()),
             "--slice-log" => h.slice_log = Some(val("--slice-log")?.into()),

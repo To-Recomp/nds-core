@@ -1077,6 +1077,7 @@ dependencies = [
  "cpal",
  "gilrs",
  "libc",
+ "libloading",
  "nds",
  "png",
  "softbuffer",
