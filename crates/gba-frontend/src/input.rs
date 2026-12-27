@@ -1,6 +1,8 @@
-//! Keyboard mapping and input scripts.
+//! Keyboard mapping of the plain window and input scripts.
+#[cfg(feature = "plain-window")]
 use winit::keyboard::KeyCode;
 
+#[cfg(feature = "plain-window")]
 pub fn map_key(code: KeyCode) -> u16 {
     use gba::key::*;
     match code {

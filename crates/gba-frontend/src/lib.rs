@@ -1,6 +1,7 @@
 //! Window, audio and headless runner for `gba::Gba`.
 pub mod headless;
 pub mod input;
+#[cfg(feature = "plain-window")]
 pub mod pad;
 pub mod repl;
 pub mod windowed;

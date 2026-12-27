@@ -5,8 +5,14 @@ edition.workspace = true
 
 [dependencies]
 gba = { path = "../gba" }
-nds-frontend = { path = "../nds-frontend" }
-winit = "0.30"
-softbuffer = "0.4"
+nds-frontend = { path = "../nds-frontend", default-features = false }
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
 png = "0.17"
-gilrs = "0.11"
+gilrs = { version = "0.11", optional = true }
+
+[features]
+default = ["plain-window"]
+# The winit window and gilrs pads, with nds-frontend's cpal sound: what plays when the `torec_player` library (SDL3 window with the settings
+# overlay, loaded at run time) is not there. Without it the player needs neither ALSA nor udev to build or run.
+plain-window = ["dep:winit", "dep:softbuffer", "dep:gilrs", "nds-frontend/plain-window"]

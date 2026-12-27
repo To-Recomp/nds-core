@@ -5,10 +5,25 @@ edition.workspace = true
 
 [dependencies]
 nds = { path = "../nds" }
-winit = "0.30"
-softbuffer = "0.4"
-cpal = "0.15"
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
+cpal = { version = "0.15", optional = true }
 png = "0.17"
 libc = "0.2"
-gilrs = "0.11"
+gilrs = { version = "0.11", optional = true }
 libloading = "0.8"
+
+[features]
+default = ["plain-window"]
+# The winit window, cpal sound and gilrs pads of the DS player and of the GBA player without the `torec_player` library. Without it the GBA player
+# has no other window or sound than the library's (SDL3, loaded at run time) and needs neither ALSA nor udev to build or run.
+plain-window = ["dep:winit", "dep:softbuffer", "dep:cpal", "dep:gilrs"]
+
+[[bin]]
+name = "nds-run"
+path = "src/bin/nds-run.rs"
+required-features = ["plain-window"]
+
+[[example]]
+name = "padtest"
+required-features = ["plain-window"]
