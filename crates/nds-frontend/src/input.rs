@@ -1,4 +1,5 @@
 //! Key mapping, touch mapping and input scripts.
+#[cfg(feature = "plain-window")]
 use winit::keyboard::KeyCode;
 
 pub const KEY_A: u16 = 1 << 0;
@@ -15,6 +16,7 @@ pub const KEY_X: u16 = 1 << 10;
 pub const KEY_Y: u16 = 1 << 11;
 
 /// Keyboard -> DS key bit (0 if unmapped).
+#[cfg(feature = "plain-window")]
 pub fn map_key(code: KeyCode) -> u16 {
     match code {
         KeyCode::ArrowUp => KEY_UP,
@@ -142,6 +144,7 @@ impl Script {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "plain-window")]
     #[test]
     fn key_map() {
         assert_eq!(map_key(KeyCode::KeyZ), KEY_A);

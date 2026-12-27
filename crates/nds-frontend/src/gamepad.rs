@@ -21,6 +21,7 @@ use crate::arrows::{pick, Arrow, ArrowDir};
 use crate::focus::{stick_dir, Dir, FocusNav};
 use crate::hotspot::Hotspot;
 use crate::input::{KEY_A, KEY_B, KEY_DOWN, KEY_LEFT, KEY_RIGHT};
+#[cfg_attr(not(feature = "plain-window"), allow(unused_imports))]
 use crate::input::{KEY_START, KEY_UP};
 
 /// Frames the pen is released before a new stroke / change of pen source (games poll every 2-4 frames).
@@ -860,6 +861,7 @@ impl PadMapper {
     }
 }
 
+#[cfg(feature = "plain-window")]
 impl Gamepad {
     /// See [`PadMapper::set_arrows`].
     pub fn set_arrows(&mut self, arrows: &[Arrow]) {
@@ -890,14 +892,17 @@ impl Gamepad {
 /// Pull of a trigger above which it counts as pressed. Pads such as the 8BitDo Ultimate 2 in XInput
 /// mode report their triggers only as axes (ABS_Z / ABS_RZ, no BTN_TL2 / BTN_TR2), which `gilrs`
 /// normalises to -1 (released) .. 1 (fully pulled).
+#[cfg(feature = "plain-window")]
 const TRIGGER_THRESHOLD: f32 = 0.2;
 
 /// A trigger is pressed when its button is, or when its axis is pulled past the threshold.
+#[cfg(feature = "plain-window")]
 fn trigger(p: &gilrs::Gamepad<'_>, button: gilrs::Button, axis: gilrs::Axis) -> bool {
     p.is_pressed(button) || p.value(axis) > TRIGGER_THRESHOLD
 }
 
 /// `gilrs`-backed pad reader. Works without a pad (and hot-plugs).
+#[cfg(feature = "plain-window")]
 pub struct Gamepad {
     gilrs: Option<gilrs::Gilrs>,
     mapper: PadMapper,
@@ -905,6 +910,7 @@ pub struct Gamepad {
     shake: bool,
 }
 
+#[cfg(feature = "plain-window")]
 impl Gamepad {
     pub fn new(profile: PadProfile) -> Gamepad {
         let gilrs = match gilrs::Gilrs::new() {

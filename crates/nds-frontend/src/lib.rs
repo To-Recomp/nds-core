@@ -10,8 +10,10 @@ pub mod headless;
 pub mod hotspot;
 pub mod input;
 pub mod link;
+pub mod player;
 pub mod resample;
 pub mod save;
+#[cfg(feature = "plain-window")]
 pub mod windowed;
 
 pub use gamepad::{
@@ -21,6 +23,7 @@ pub use gamepad::{
 pub use headless::{run_headless, HeadlessOpts, HeadlessSummary};
 pub use hotspot::{ActivateFn, Hotspot, HotspotProvider, PenFn};
 pub use link::LinkProvider;
+#[cfg(feature = "plain-window")]
 pub use windowed::{run_windowed, WindowOpts};
 
 /// Framebuffer geometry: 256x384, top screen first.
