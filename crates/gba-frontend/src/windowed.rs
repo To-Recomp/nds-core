@@ -217,7 +217,9 @@ impl App {
             match self.tick(now) {
                 Tick::Exit => break,
                 Tick::Ran => player.present(self.gba.frame(), FB_W, FB_H),
-                Tick::Idle => std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2))),
+                Tick::Idle => {
+                    std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2)))
+                }
             }
         }
     }
@@ -250,7 +252,10 @@ fn map_actions(a: u32) -> u16 {
         (SELECT, key::SELECT),
     ]
     .iter()
-    .fold(0, |k, &(bit, gba_key)| if a & bit != 0 { k | gba_key } else { k })
+    .fold(
+        0,
+        |k, &(bit, gba_key)| if a & bit != 0 { k | gba_key } else { k },
+    )
 }
 
 pub fn run_windowed(gba: gba::Gba, opts: WindowOpts) -> Result<(), String> {
@@ -316,7 +321,14 @@ mod tests {
         assert_eq!(map_actions(EAST), key::A);
         assert_eq!(map_actions(SOUTH), key::B);
         assert_eq!(map_actions(L1 | R1), key::L | key::R);
-        assert_eq!(map_actions(DOWN | LEFT | START | SELECT), key::DOWN | key::LEFT | key::START | key::SELECT);
-        assert_eq!(map_actions(WEST | NORTH | 1 << 10 | 1 << 11), 0, "the buttons the console lacks do nothing");
+        assert_eq!(
+            map_actions(DOWN | LEFT | START | SELECT),
+            key::DOWN | key::LEFT | key::START | key::SELECT
+        );
+        assert_eq!(
+            map_actions(WEST | NORTH | 1 << 10 | 1 << 11),
+            0,
+            "the buttons the console lacks do nothing"
+        );
     }
 }
