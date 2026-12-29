@@ -2,10 +2,12 @@
 //! there (SDL3 window with the settings overlay, see nds-frontend's player.rs), else from the plain winit window (feature `plain-window`).
 use crate::headless::wav_bytes;
 use crate::input::{Poke, Script};
+use crate::language::{Language, LanguageHook};
 use crate::{FB_H, FB_W, FPS};
 use nds_frontend::audio::AudioOut;
-use nds_frontend::player::{Player, Window};
+use nds_frontend::player::{cap, Player, Poll, Window, STATE_SAVE};
 use nds_frontend::save::write_save;
+use nds_frontend::states;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -28,6 +30,10 @@ pub struct WindowOpts {
     pub max_frames: Option<u64>,
     /// Write every audio sample handed to the sound device (32768 Hz stereo, before resampling) here on exit.
     pub wav: Option<PathBuf>,
+    /// Where the game keeps its language, when it has the setting (the player's `game/language`); None: the setting is not offered.
+    pub language: Option<LanguageHook>,
+    /// `--language`: the code to use instead of the setting.
+    pub language_override: Option<String>,
 }
 
 impl Default for WindowOpts {
@@ -44,6 +50,8 @@ impl Default for WindowOpts {
             pokes: Vec::new(),
             max_frames: None,
             wav: None,
+            language: None,
+            language_override: None,
         }
     }
 }
@@ -82,6 +90,12 @@ mod plain {
 
 struct App {
     gba: gba::Gba,
+    language: Language,
+    /// The player's speed setting (1, 2 or 4) and whether the overlay holds the game still.
+    speed_setting: f64,
+    paused: bool,
+    /// The picture's quality as the settings say: internal resolution 1..=4, wide aspect.
+    quality: (usize, bool),
     opts: WindowOpts,
     audio: Option<AudioOut>,
     #[cfg_attr(not(feature = "plain-window"), allow(dead_code))]
@@ -110,10 +124,12 @@ impl App {
             self.gba.bus.write8(p.addr, p.val);
             self.next_poke += 1;
         }
-        let keys = match self.opts.script.as_mut() {
-            Some(s) => s.keys_at(self.frames),
-            None => self.keys | self.pad_keys(),
-        };
+        let extra = self.language.before_frame(&mut self.gba);
+        let keys = extra
+            | match self.opts.script.as_mut() {
+                Some(s) => s.keys_at(self.frames),
+                None => self.keys | self.pad_keys(),
+            };
         self.gba.set_keys(keys);
         let now = Instant::now();
         self.max_gap = self.max_gap.max(now - self.last_frame);
@@ -121,7 +137,8 @@ impl App {
         self.gba.run_frame();
         self.abuf.clear();
         self.gba.drain_audio(&mut self.abuf);
-        if let (Some(a), true) = (&self.audio, self.cur_speed == 1.0) {
+        // The sound follows the speed up to 2x (higher pitch); faster than that it is muted (decimating 4x or more is noise).
+        if let (Some(a), true) = (&self.audio, self.cur_speed > 0.0 && self.cur_speed <= 2.0) {
             a.push(&self.abuf);
         }
         if self.opts.wav.is_some() {
@@ -160,11 +177,21 @@ impl App {
 
     /// One wake-up of the pacing loop: runs the frame that is due, if any.
     fn tick(&mut self, now: Instant) -> Tick {
-        let speed = if self.fast_key { 4.0 } else { self.opts.speed };
+        let speed = if self.fast_key {
+            4.0
+        } else if self.opts.speed == 1.0 {
+            self.speed_setting
+        } else {
+            self.opts.speed
+        };
+        if self.paused {
+            return Tick::Idle;
+        }
         if speed != self.cur_speed {
             self.cur_speed = speed;
             if let Some(a) = &self.audio {
                 a.clear();
+                a.set_speed(speed.clamp(1.0, 2.0));
             }
             self.next_frame = now;
         }
@@ -198,6 +225,7 @@ impl App {
     fn run_player(&mut self, mut player: Player) {
         self.next_frame = Instant::now();
         self.last_frame = self.next_frame;
+        let mut last_present = Instant::now();
         let mut audio_generation = player.poll().audio_generation;
         loop {
             let st = player.poll();
@@ -206,6 +234,14 @@ impl App {
             }
             self.keys = map_actions(st.actions);
             self.fast_key = st.fast != 0;
+            self.speed_setting = st.speed.max(1) as f64;
+            self.set_paused(st.paused != 0);
+            self.quality = (st.resolution.clamp(1, 4) as usize, st.wide != 0);
+            self.gba.set_quality(self.quality.0, self.quality.1);
+            match &self.opts.language_override {
+                Some(code) => self.language.set(code),
+                None => self.language.set(&st.language()),
+            }
             if st.audio_generation != audio_generation && !self.opts.no_audio {
                 audio_generation = st.audio_generation;
                 self.audio = player.open_audio();
@@ -213,15 +249,81 @@ impl App {
             if let Some(a) = &self.audio {
                 a.set_volume(st.volume);
             }
+            if st.state_op != 0 {
+                self.state_action(&mut player, &st);
+            }
             let now = Instant::now();
-            match self.tick(now) {
+            let due = match self.tick(now) {
                 Tick::Exit => break,
-                Tick::Ran => player.present(self.gba.frame(), FB_W, FB_H),
-                Tick::Idle => {
-                    std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2)))
+                Tick::Ran => true,
+                Tick::Idle => false,
+            };
+            // A paused game is still shown (the overlay moves); a fast one is shown at most 120 times a second.
+            let every = if self.cur_speed > 1.0 {
+                Duration::from_millis(8)
+            } else {
+                Duration::ZERO
+            };
+            if (due && now - last_present >= every)
+                || (self.paused && now - last_present >= Duration::from_millis(15))
+            {
+                last_present = now;
+                let wide = if self.quality.1 {
+                    FB_W + 2 * gba::WIDE_EXTRA
+                } else {
+                    FB_W
+                };
+                match self.gba.hq_frame() {
+                    Some((px, w, h)) => player.present(px, w, h, (wide, FB_H)),
+                    None => player.present(self.gba.frame(), FB_W, FB_H, (FB_W, FB_H)),
                 }
+            } else if !due {
+                let wait = if self.paused {
+                    Duration::from_millis(2)
+                } else {
+                    self.next_frame.saturating_duration_since(now)
+                };
+                std::thread::sleep(wait.min(Duration::from_millis(2)));
             }
         }
+    }
+
+    /// The overlay holds the game still: no frame, and the sound queue is dropped so that nothing piles up or loops.
+    fn set_paused(&mut self, paused: bool) {
+        if paused && !self.paused {
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+        }
+        if !paused && self.paused {
+            self.next_frame = Instant::now();
+        }
+        self.paused = paused;
+    }
+
+    /// Save or load a state slot (the overlay's rows, or the state controls) and tell the player how it went. The game's own
+    /// save file is not touched either way: a loaded state's backup memory reaches it when the game next saves.
+    fn state_action(&mut self, player: &mut Player, st: &Poll) {
+        let (save, slot) = (st.state_op == STATE_SAVE, st.state_slot.clamp(1, 4));
+        let outcome = if save {
+            states::write(slot, &self.gba.save_state())
+        } else {
+            states::read(slot).and_then(|bytes| {
+                self.gba
+                    .load_state(&bytes)
+                    .map_err(|e| states::classify(&e))
+            })
+        };
+        if outcome.is_ok() && !save {
+            // The machine jumped: what the sound queue holds belongs to the old timeline.
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+            self.language.state_loaded();
+            self.next_frame = Instant::now();
+        }
+        let msg = states::message(save, slot, &outcome, st.ui_french != 0);
+        player.notify(&msg, outcome.is_err());
     }
 }
 
@@ -265,6 +367,20 @@ pub fn run_windowed(gba: gba::Gba, opts: WindowOpts) -> Result<(), String> {
         height: FB_H,
         scale: opts.scale.unwrap_or(0),
         fullscreen: opts.fullscreen.then_some(true),
+        caps: cap::SPEED
+            | cap::PAUSE
+            | cap::RESOLUTION
+            | cap::WIDESCREEN
+            | if opts.language.is_some() {
+                cap::LANGUAGE
+            } else {
+                0
+            }
+            | if states::dir().is_some() {
+                cap::STATES
+            } else {
+                0
+            },
     }) {
         Ok(p) => p,
         Err(e) => {
@@ -282,6 +398,10 @@ pub fn run_windowed(gba: gba::Gba, opts: WindowOpts) -> Result<(), String> {
         }
     };
     let mut app = App {
+        language: Language::new(opts.language),
+        speed_setting: 1.0,
+        paused: false,
+        quality: (1, false),
         gba,
         opts,
         audio,
@@ -299,6 +419,9 @@ pub fn run_windowed(gba: gba::Gba, opts: WindowOpts) -> Result<(), String> {
         frames: 0,
         next_poke: 0,
     };
+    if let Some(code) = app.opts.language_override.clone() {
+        app.language.set(&code);
+    }
     app.opts.pokes.sort_by_key(|p| p.frame);
     match player {
         Some(p) => app.run_player(p),

@@ -13,6 +13,7 @@ pub mod link;
 pub mod player;
 pub mod resample;
 pub mod save;
+pub mod states;
 #[cfg(feature = "plain-window")]
 pub mod windowed;
 

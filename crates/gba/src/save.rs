@@ -54,7 +54,56 @@ pub struct Eeprom {
     pub dirty: bool,
 }
 
+impl Phase {
+    fn code(self) -> u8 {
+        match self {
+            Phase::Request => 0,
+            Phase::WriteData => 1,
+            Phase::WriteStop => 2,
+            Phase::ReadStop => 3,
+            Phase::Reading => 4,
+        }
+    }
+    fn from_code(c: u8) -> Phase {
+        match c {
+            1 => Phase::WriteData,
+            2 => Phase::WriteStop,
+            3 => Phase::ReadStop,
+            4 => Phase::Reading,
+            _ => Phase::Request,
+        }
+    }
+}
+
 impl Eeprom {
+    /// Every field, in order, for save states (see `nds_state`).
+    pub fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Eeprom {
+            data,
+            addr_bits,
+            phase,
+            bits,
+            nbits,
+            write,
+            addr,
+            out,
+            out_pos,
+            dirty,
+        } = self;
+        s.u8_vec(data);
+        s.u32(addr_bits);
+        let mut p = phase.code();
+        s.u8(&mut p);
+        *phase = Phase::from_code(p);
+        s.u64(bits);
+        s.u32(nbits);
+        s.bool(write);
+        s.usize(addr);
+        s.u64(out);
+        s.u32(out_pos);
+        s.bool(dirty);
+    }
+
     pub fn new(save: Option<Vec<u8>>) -> Self {
         let (data, bits) = match save {
             Some(s) if s.len() == 512 => (s, 6),

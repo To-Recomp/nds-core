@@ -543,3 +543,89 @@ fn sprite_mosaic() {
     m.oam_set(0, 0, 0, 0);
     assert_eq!(line(&mut p, &m, 1)[0], rgb(GREEN));
 }
+
+/// A wrapping 1024x1024 affine plane of a few distinct tiles, turned and zoomed by a matrix; also the text layer BG0 off.
+fn affine_scene() -> (Ppu, Mem) {
+    let mut m = Mem::new();
+    for i in 1..=6usize {
+        m.pal(i, (i as u16 * 5) | ((i as u16 * 3) << 5));
+        for p in 0..64 {
+            m.vram[0x4000 + i * 64 + p] = if (p / 8 + p % 8) % 2 == 0 {
+                i as u8
+            } else {
+                (i % 6 + 1) as u8
+            };
+        }
+    }
+    for t in 0..128 * 128 {
+        m.vram[0x800 + t] = (t % 6 + 1) as u8;
+    }
+    let mut p = Ppu::new();
+    p.write_reg(0, 0x0401); // mode 1, BG2
+    p.write_reg(0x0C, 1 << 2 | 1 << 8 | 0x2000 | 3 << 14); // 1024 x 1024, wrap
+    for (reg, v) in [
+        (0x20, 0x00E0u16),
+        (0x22, 0xFF70),
+        (0x24, 0x0090),
+        (0x26, 0x00E0),
+    ] {
+        p.write_reg(reg, v);
+    }
+    p.start_frame();
+    (p, m)
+}
+
+fn hq_line(
+    p: &mut Ppu,
+    m: &Mem,
+    y: usize,
+    scale: usize,
+    wide: bool,
+) -> (Vec<u32>, Vec<u32>, usize) {
+    p.set_quality(scale, wide);
+    let native = line(p, m, y);
+    let (px, w, _) = p.hq_frame().unwrap();
+    (native, px[y * scale * w..(y * scale + 1) * w].to_vec(), w)
+}
+
+#[test]
+fn hq_wide_keeps_the_console_columns_in_the_middle_and_adds_the_plane_around_them() {
+    let (mut p, m) = affine_scene();
+    let (native, hq, w) = hq_line(&mut p, &m, 0, 1, true);
+    assert_eq!(w, W + 2 * WIDE_EXTRA);
+    assert_eq!(&hq[WIDE_EXTRA..WIDE_EXTRA + W], &native[..]);
+    // The wrapping plane goes on past the edges: not the backdrop (black).
+    assert!(hq[..WIDE_EXTRA]
+        .iter()
+        .chain(&hq[WIDE_EXTRA + W..])
+        .all(|&c| c != 0));
+}
+
+#[test]
+fn hq_samples_the_affine_plane_finer_and_repeats_a_tile_scene() {
+    let (mut p, m) = affine_scene();
+    let (native, hq, _) = hq_line(&mut p, &m, 4, 3, false);
+    // Sub-pixel (0, 0) of every screen pixel is the console's own sample.
+    for x in 0..W {
+        assert_eq!(hq[x * 3], native[x], "x={x}");
+    }
+    // The tile plane is not drawn again, only repeated: a text background scene is the same pixels three times over.
+    let mut m = Mem::new();
+    m.pal(1, RED);
+    m.tile4(0, 1, 1);
+    m.v16(0x800, 1);
+    let mut p = Ppu::new();
+    p.write_reg(0, 0x0100); // mode 0, BG0
+    p.write_reg(8, 1 << 8);
+    p.start_frame();
+    let (native, hq, w) = hq_line(&mut p, &m, 0, 2, true);
+    assert_eq!(w, (W + 2 * WIDE_EXTRA) * 2);
+    let margin = WIDE_EXTRA * 2;
+    assert!(hq[..margin].iter().all(|&c| c == 0) && hq[w - margin..].iter().all(|&c| c == 0));
+    for x in 0..W {
+        assert_eq!(
+            (hq[margin + 2 * x], hq[margin + 2 * x + 1]),
+            (native[x], native[x])
+        );
+    }
+}

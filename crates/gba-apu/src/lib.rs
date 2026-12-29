@@ -49,6 +49,49 @@ struct Square {
 }
 
 impl Square {
+    fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Square {
+            on,
+            dac,
+            duty,
+            pos,
+            timer,
+            freq,
+            len,
+            len_en,
+            vol,
+            env_init,
+            env_inc,
+            env_period,
+            env_timer,
+            sweep_shift,
+            sweep_dec,
+            sweep_period,
+            sweep_timer,
+            sweep_en,
+            shadow,
+        } = self;
+        s.bool(on);
+        s.bool(dac);
+        s.u8(duty);
+        s.u8(pos);
+        s.u32(timer);
+        s.u16(freq);
+        s.u16(len);
+        s.bool(len_en);
+        s.u8(vol);
+        s.u8(env_init);
+        s.bool(env_inc);
+        s.u8(env_period);
+        s.u8(env_timer);
+        s.u8(sweep_shift);
+        s.bool(sweep_dec);
+        s.u8(sweep_period);
+        s.u8(sweep_timer);
+        s.bool(sweep_en);
+        s.u16(shadow);
+    }
+
     fn period(&self) -> u32 {
         (2048 - self.freq as u32) * 16
     }
@@ -175,6 +218,35 @@ struct Wave {
 }
 
 impl Wave {
+    fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Wave {
+            on,
+            dac,
+            dim64,
+            bank,
+            pos,
+            timer,
+            freq,
+            len,
+            len_en,
+            vol_code,
+            force75,
+            ram,
+        } = self;
+        s.bool(on);
+        s.bool(dac);
+        s.bool(dim64);
+        s.u8(bank);
+        s.u8(pos);
+        s.u32(timer);
+        s.u16(freq);
+        s.u16(len);
+        s.bool(len_en);
+        s.u8(vol_code);
+        s.bool(force75);
+        ram.iter_mut().for_each(|b| s.bytes(b));
+    }
+
     fn period(&self) -> u32 {
         (2048 - self.freq as u32) * 8
     }
@@ -281,6 +353,39 @@ impl Default for Noise {
 }
 
 impl Noise {
+    fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Noise {
+            on,
+            dac,
+            lfsr,
+            timer,
+            ratio,
+            width7,
+            shift,
+            len,
+            len_en,
+            vol,
+            env_init,
+            env_inc,
+            env_period,
+            env_timer,
+        } = self;
+        s.bool(on);
+        s.bool(dac);
+        s.u16(lfsr);
+        s.u32(timer);
+        s.u8(ratio);
+        s.bool(width7);
+        s.u8(shift);
+        s.u16(len);
+        s.bool(len_en);
+        s.u8(vol);
+        s.u8(env_init);
+        s.bool(env_inc);
+        s.u8(env_period);
+        s.u8(env_timer);
+    }
+
     fn period(&self) -> u32 {
         let base = if self.ratio == 0 {
             32
@@ -367,6 +472,25 @@ struct Fifo {
 }
 
 impl Fifo {
+    fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Fifo {
+            buf,
+            head,
+            len,
+            cur,
+        } = self;
+        let mut raw = buf.map(|b| b as u8);
+        s.bytes(&mut raw);
+        *buf = raw.map(|b| b as i8);
+        s.usize(head);
+        s.usize(len);
+        let mut c = *cur as u8;
+        s.u8(&mut c);
+        *cur = c as i8;
+        *head &= 31;
+        *len = (*len).min(32);
+    }
+
     fn push(&mut self, b: i8) {
         if self.len < 32 {
             self.buf[(self.head + self.len) & 31] = b;
@@ -408,6 +532,36 @@ impl Default for Apu {
 }
 
 impl Apu {
+    /// Every field, in order, for save states (see `nds_state`). The queued output samples are part of it.
+    pub fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Apu {
+            regs,
+            ch1,
+            ch2,
+            ch3,
+            ch4,
+            fifo,
+            master,
+            bias,
+            seq_step,
+            seq_phase,
+            sample_phase,
+            out,
+        } = self;
+        s.bytes(regs);
+        ch1.state(s);
+        ch2.state(s);
+        ch3.state(s);
+        ch4.state(s);
+        fifo.iter_mut().for_each(|f| f.state(s));
+        s.bool(master);
+        s.u16(bias);
+        s.u8(seq_step);
+        s.u32(seq_phase);
+        s.u32(sample_phase);
+        s.i16_vec(out);
+    }
+
     pub fn new() -> Self {
         let mut a = Apu {
             regs: [0; 0x30],

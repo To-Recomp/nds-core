@@ -26,15 +26,28 @@ pub struct HeadlessOpts {
     pub slice_log: Option<PathBuf>,
     /// `--poke`: work-RAM bytes written before the given frame runs (cheating to reach game states).
     pub pokes: Vec<Poke>,
+    /// `--load-state`: restore this save state before the first frame (script and poke frames count from there).
+    pub load_state: Option<PathBuf>,
+    /// `--save-state`: write a save state after this frame (1-based) of the run, once its sound was taken.
+    pub save_state: Option<(u64, PathBuf)>,
+    /// `--language`: the game's language code and where the game keeps it (see [`crate::language`]).
+    pub language: Option<(crate::LanguageHook, String)>,
+    /// `--quality`: internal resolution 1..=4 and the wide aspect: what the dumped pictures show (the hashes stay the console's).
+    pub quality: (usize, bool),
 }
 
 pub fn write_png(path: &Path, fb: &[u32]) -> Result<(), String> {
-    let mut rgb = Vec::with_capacity(FB_W * FB_H * 3);
-    for &p in fb.iter().take(FB_W * FB_H) {
+    write_png_sized(path, fb, FB_W, FB_H)
+}
+
+/// Write `width` x `height` pixels of `fb` as an RGB PNG.
+pub fn write_png_sized(path: &Path, fb: &[u32], width: usize, height: usize) -> Result<(), String> {
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for &p in fb.iter().take(width * height) {
         rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
     }
     let f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), FB_W as u32, FB_H as u32);
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), width as u32, height as u32);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
@@ -83,6 +96,17 @@ pub fn run_headless(mut gba: gba::Gba, o: HeadlessOpts) -> Result<(u64, u64), St
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let mut o = o;
+    gba.set_quality(o.quality.0, o.quality.1);
+    let mut language = crate::Language::new(o.language.as_ref().map(|l| l.0));
+    if let Some((_, code)) = &o.language {
+        language.set(code);
+    }
+    if let Some(p) = &o.load_state {
+        let d = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        gba.load_state(&d)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        language.state_loaded();
+    }
     o.pokes.sort_by_key(|p| p.frame);
     let mut next_poke = 0;
     let (mut fh, mut ah) = (FNV_INIT, FNV_INIT);
@@ -96,8 +120,11 @@ pub fn run_headless(mut gba: gba::Gba, o: HeadlessOpts) -> Result<(u64, u64), St
             gba.bus.write8(p.addr, p.val);
             next_poke += 1;
         }
+        let extra = language.before_frame(&mut gba);
         if let Some(s) = script.as_mut() {
-            gba.set_keys(s.keys_at(f));
+            gba.set_keys(s.keys_at(f) | extra);
+        } else {
+            gba.set_keys(extra);
         }
         gba.run_frame();
         let mut fh1 = FNV_INIT;
@@ -123,13 +150,22 @@ pub fn run_headless(mut gba: gba::Gba, o: HeadlessOpts) -> Result<(u64, u64), St
         if o.wav.is_some() {
             audio.extend_from_slice(&buf);
         }
+        if let Some((at, p)) = &o.save_state {
+            if *at == f {
+                std::fs::write(p, gba.save_state()).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+        }
         if let Some(d) = &o.dump_dir {
             let due = match o.dump_every {
                 Some(k) => f % k == 0,
                 None => f == o.frames,
             };
             if due && f >= o.dump_from {
-                write_png(&d.join(format!("frame_{f:06}.png")), gba.frame())?;
+                let path = d.join(format!("frame_{f:06}.png"));
+                match gba.hq_frame() {
+                    Some((px, w, h)) => write_png_sized(&path, px, w, h)?,
+                    None => write_png(&path, gba.frame())?,
+                }
             }
         }
     }
