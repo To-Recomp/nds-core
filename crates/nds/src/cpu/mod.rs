@@ -226,6 +226,42 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// The registers, modes and flags of an ARM7 (the Game Boy Advance's CPU) for save states (see `nds_state`). CP15 is
+    /// not saved: an ARM7 has none. The core type (`id`, `v5`, `gba`) is the machine's, not the state's.
+    pub fn state_arm7(&mut self, s: &mut dyn nds_state::Stream) {
+        let Cpu {
+            id: _,
+            r,
+            cpsr,
+            halted,
+            crashed,
+            fault_pc,
+            v5: _,
+            gba: _,
+            bank_sp,
+            bank_lr,
+            spsr,
+            fiq_hi,
+            usr_hi,
+            cp15: _,
+            iw_active,
+            tcm_synced: _,
+            next_seq,
+        } = self;
+        s.u32s(r);
+        s.u32(cpsr);
+        s.bool(halted);
+        s.bool(crashed);
+        s.u32(fault_pc);
+        s.u32s(bank_sp);
+        s.u32s(bank_lr);
+        s.u32s(spsr);
+        s.u32s(fiq_hi);
+        s.u32s(usr_hi);
+        s.bool(iw_active);
+        s.u32(next_seq);
+    }
+
     /// Reset to the state BIOS leaves after direct boot: system mode, given entry/stack pointers.
     pub fn new(id: CpuId) -> Self {
         Cpu {

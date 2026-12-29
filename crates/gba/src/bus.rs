@@ -107,7 +107,127 @@ pub struct Bus {
     ram_writes: Vec<RamWrite>,
 }
 
+impl Timer {
+    fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Timer {
+            reload,
+            counter,
+            ctrl,
+            acc,
+        } = self;
+        s.u16(reload);
+        s.u16(counter);
+        s.u16(ctrl);
+        s.u32(acc);
+    }
+}
+
+impl Dma {
+    fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Dma {
+            sad,
+            dad,
+            count,
+            ctrl,
+            isad,
+            idad,
+            icount,
+        } = self;
+        s.u32(sad);
+        s.u32(dad);
+        s.u16(count);
+        s.u16(ctrl);
+        s.u32(isad);
+        s.u32(idad);
+        s.u32(icount);
+    }
+}
+
 impl Bus {
+    /// FNV-1a 64 of the whole cartridge image: what a save state is tied to.
+    pub fn rom_fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in self.rom.iter() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    /// Every device and memory, in order, for save states (see `nds_state`; not the ROM, which the state is tied to by
+    /// [`Bus::rom_fingerprint`]). Backup memory (SRAM, EEPROM) is part of it; the file on disk is not touched. Debug
+    /// logs, watches and the code-window flag are not state.
+    pub fn state(&mut self, s: &mut dyn nds_state::Stream) {
+        let Bus {
+            cycles,
+            until,
+            hw,
+            ewram,
+            iwram,
+            pal,
+            vram,
+            oam,
+            rom: _,
+            ppu,
+            apu,
+            save_type: _,
+            sram,
+            eeprom,
+            sram_dirty: _,
+            line,
+            line_cycle,
+            dispstat,
+            frame_done,
+            ie,
+            iflags,
+            ime,
+            waitcnt,
+            halt_req,
+            stopped,
+            keys,
+            keycnt,
+            timers,
+            dma,
+            io_misc,
+            unmapped_reads,
+            ram_reads: _,
+            code_lo: _,
+            code_len: _,
+            code_dirty,
+            watch: _,
+            ram_writes: _,
+        } = self;
+        s.u64(cycles);
+        s.u64(until);
+        s.u64(hw);
+        s.bytes(&mut ewram[..]);
+        s.bytes(&mut iwram[..]);
+        s.bytes(&mut pal[..]);
+        s.bytes(&mut vram[..]);
+        s.bytes(&mut oam[..]);
+        ppu.state(s);
+        apu.state(s);
+        s.u8_vec(sram);
+        eeprom.state(s);
+        s.u32(line);
+        s.u32(line_cycle);
+        s.u16(dispstat);
+        s.bool(frame_done);
+        s.u16(ie);
+        s.u16(iflags);
+        s.u16(ime);
+        s.u16(waitcnt);
+        s.bool(halt_req);
+        s.bool(stopped);
+        s.u16(keys);
+        s.u16(keycnt);
+        timers.iter_mut().for_each(|t| t.state(s));
+        dma.iter_mut().for_each(|d| d.state(s));
+        s.bytes(io_misc);
+        s.u64(unmapped_reads);
+        *code_dirty = true; // the lifted-code windows in work RAM are checked again
+    }
+
     pub fn new(rom: Vec<u8>, save: Option<Vec<u8>>) -> Bus {
         let save_type = save::detect(&rom);
         let sram = if save_type == SaveType::Sram {
@@ -349,6 +469,11 @@ impl Bus {
         if self.keycnt & 0x4000 != 0 && self.keypad_condition() {
             self.iflags |= IRQ_KEYPAD;
         }
+    }
+
+    /// See `gba_ppu::Ppu::debug_plane`.
+    pub fn debug_plane(&self, bg: usize) -> Option<(usize, usize, Vec<u32>, usize, usize)> {
+        self.ppu.debug_plane(bg, &self.vram[..], &self.pal[..])
     }
 
     pub fn frame(&self) -> &[u32] {

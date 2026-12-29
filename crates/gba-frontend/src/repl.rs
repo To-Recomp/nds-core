@@ -15,6 +15,9 @@
 //!                     count; untrap  clears the addresses
 //! regs                CPU registers and CPSR
 //! snap NAME           keep the machine (CPU, bus, devices) under NAME;  restore NAME  goes back to it
+//! plane BG FILE       the whole tile plane of text background BG (0-3) as a PNG with the screen's window outlined (how much beyond the screen is filled)
+//! savestate FILE     the whole machine as a save-state file (backup memory included, not the ROM);  loadstate FILE  restores it (a state of
+//!                     another game is refused: `err`); the frame counter of `run` keeps counting
 //! wav FILE            the audio produced since the last `wav` (or the start) as a 16-bit stereo WAV
 //! save FILE           the backup memory (EEPROM / SRAM) as a file;  reset [fresh]  power cycle: a new machine that boots with the
 //!                     backup data of the old one (`fresh`: with none)
@@ -253,6 +256,45 @@ pub fn run_repl(
                 gba.restore(s);
                 frames = *f;
                 Ok(format!("frame={frames}"))
+            }
+            "plane" => {
+                // plane BG FILE: the whole tile map of text background BG (0-3), the 240x160 window of its scroll outlined in red
+                let bg: usize = t
+                    .get(1)
+                    .ok_or("plane BG FILE")?
+                    .parse()
+                    .map_err(|_| "bad BG")?;
+                let (w, h, mut px, hx, vy) = gba
+                    .bus
+                    .debug_plane(bg)
+                    .ok_or("that background is not a text background now")?;
+                for dx in 0..crate::FB_W {
+                    for dy in [0, crate::FB_H - 1] {
+                        px[((vy + dy) % h) * w + (hx + dx) % w] = 0xFF0000;
+                    }
+                }
+                for dy in 0..crate::FB_H {
+                    for dx in [0, crate::FB_W - 1] {
+                        px[((vy + dy) % h) * w + (hx + dx) % w] = 0xFF0000;
+                    }
+                }
+                crate::headless::write_png_sized(
+                    std::path::Path::new(t.get(2).ok_or("plane BG FILE")?),
+                    &px,
+                    w,
+                    h,
+                )?;
+                Ok(format!("BG{bg} plane {w}x{h}, scroll {hx},{vy}"))
+            }
+            "savestate" => {
+                let d = gba.save_state();
+                std::fs::write(t.get(1).ok_or("savestate FILE")?, &d).map_err(|e| e.to_string())?;
+                Ok(format!("{} bytes", d.len()))
+            }
+            "loadstate" => {
+                let f = t.get(1).ok_or("loadstate FILE")?;
+                gba.load_state(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?;
+                Ok(String::new())
             }
             "wav" => {
                 std::fs::write(t.get(1).ok_or("wav FILE")?, wav_bytes(&audio))

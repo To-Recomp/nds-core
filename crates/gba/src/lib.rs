@@ -6,6 +6,7 @@ pub mod save;
 pub use bus::{Bus, RamWrite};
 use nds::cpu::{Cpu, FLAG_I};
 
+pub use gba_ppu::WIDE_EXTRA;
 pub const WIDTH: usize = gba_ppu::W;
 pub const HEIGHT: usize = gba_ppu::H;
 pub const SAMPLE_RATE: u32 = gba_apu::SAMPLE_RATE;
@@ -73,6 +74,8 @@ impl RunStats {
         }
     }
 }
+
+const STATE_MAGIC: &[u8] = b"GBASTATE1\0";
 
 /// See [`Gba::snapshot`].
 #[derive(Clone)]
@@ -404,6 +407,45 @@ impl Gba {
         self.cpu = s.cpu.clone();
     }
 
+    /// The whole machine as bytes: CPU, every memory and device, backup memory (not the ROM, which the state is tied to by
+    /// its fingerprint). Take it between frames; a state restores into a machine running recompiled code or the
+    /// interpreter alike. Nothing is written to the game's save file.
+    pub fn save_state(&mut self) -> Vec<u8> {
+        let mut w = nds_state::Writer::default();
+        w.buf.extend_from_slice(STATE_MAGIC);
+        let mut fp = self.bus.rom_fingerprint();
+        nds_state::Stream::u64(&mut w, &mut fp);
+        self.cpu.state_arm7(&mut w);
+        self.bus.state(&mut w);
+        w.buf
+    }
+
+    /// Restore a state written by [`Gba::save_state`] on the same ROM. On error the machine is unchanged. The backup
+    /// memory of the state replaces the machine's; it is written to the save file only when the game next saves.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        let rest = data
+            .strip_prefix(STATE_MAGIC)
+            .ok_or("not a Game Boy Advance save state of this player")?;
+        let mut r = nds_state::Reader::new(rest);
+        let mut fp = 0u64;
+        nds_state::Stream::u64(&mut r, &mut fp);
+        if fp != self.bus.rom_fingerprint() {
+            return Err("save state is from another game".into());
+        }
+        let (mut cpu, mut bus) = (self.cpu.clone(), self.bus.clone());
+        cpu.state_arm7(&mut r);
+        bus.state(&mut r);
+        r.finish()?;
+        bus.save_dirty(); // clears both flags
+        self.cpu = cpu;
+        self.bus = bus;
+        // Recompiled code copied into work RAM is looked up again by its hash.
+        for (_, ok) in self.ram_windows.iter_mut() {
+            *ok = false;
+        }
+        Ok(())
+    }
+
     pub fn verify_report(&self) -> Option<&Verify> {
         self.verify.as_ref()
     }
@@ -432,6 +474,19 @@ impl Gba {
 
     pub fn frame(&self) -> &[u32] {
         self.bus.frame()
+    }
+
+    /// Draw a finer and/or wider picture next to [`Gba::frame`] from the next line on: `scale` 1..=4 times the size, `wide` with
+    /// [`gba_ppu::WIDE_EXTRA`] more columns on each side. Affine backgrounds (the world map) are sampled at the finer grid and show
+    /// the plane beyond the screen's edges; every other scene is the console's picture repeated and, when wide, centred between
+    /// black bars. `frame` itself, the machine and its state are unchanged. (1, false) turns it off.
+    pub fn set_quality(&mut self, scale: usize, wide: bool) {
+        self.bus.ppu.set_quality(scale, wide);
+    }
+
+    /// The picture of [`Gba::set_quality`] with its width and height in pixels (None when it is off).
+    pub fn hq_frame(&self) -> Option<(&[u32], usize, usize)> {
+        self.bus.ppu.hq_frame()
     }
 
     pub fn drain_audio(&mut self, out: &mut Vec<i16>) {
@@ -924,5 +979,80 @@ mod tests {
         g.untrap_pcs();
         g.run_frame();
         assert!(g.take_pc_log().0.is_empty());
+    }
+
+    /// A program that keeps changing RAM, palette, a timer and a sound register every frame.
+    fn busy() -> Gba {
+        // ldr r1,=0x03000000 ; ldr r2,=0x05000000 ; ldr r3,=0x04000100 ; loop: add r0,r0,#1 ; str r0,[r1] ; strh r0,[r2] ; strh r0,[r3] ; b loop
+        Gba::new(
+            rom(&[
+                0xE59F_1010,
+                0xE59F_2010,
+                0xE59F_3010,
+                0xE280_0001,
+                0xE581_0000,
+                0xE1C2_00B0,
+                0xE1C3_00B0,
+                0xEAFF_FFFA,
+                0x0300_0000,
+                0x0500_0000,
+                0x0400_0100,
+            ]),
+            None,
+        )
+    }
+
+    fn digest(g: &mut Gba, frames: usize) -> (u64, Vec<i16>, u64, [u32; 16]) {
+        let mut audio = Vec::new();
+        for _ in 0..frames {
+            g.run_frame();
+            g.drain_audio(&mut audio);
+        }
+        (
+            g.bus.state_hash(),
+            audio,
+            g.bus
+                .frame()
+                .iter()
+                .fold(0u64, |h, &p| h.wrapping_mul(31).wrapping_add(p as u64)),
+            g.cpu.r,
+        )
+    }
+
+    #[test]
+    fn a_loaded_state_runs_exactly_like_the_uninterrupted_machine() {
+        let mut a = busy();
+        digest(&mut a, 3);
+        let state = a.save_state();
+        let straight = digest(&mut a, 5);
+        // Diverge the machine, then come back.
+        a.bus.write8(0x0300_0000, 0x55);
+        digest(&mut a, 2);
+        a.load_state(&state).unwrap();
+        assert_eq!(digest(&mut a, 5), straight);
+        // Into a machine that never ran this far.
+        let mut b = busy();
+        b.load_state(&state).unwrap();
+        assert_eq!(digest(&mut b, 5), straight);
+        // The bytes themselves round-trip.
+        let mut c = busy();
+        c.load_state(&state).unwrap();
+        assert_eq!(c.save_state(), state);
+    }
+
+    #[test]
+    fn a_state_of_another_game_or_a_damaged_one_is_refused_and_changes_nothing() {
+        let mut a = busy();
+        digest(&mut a, 2);
+        let state = a.save_state();
+        let mut other = Gba::new(rom(&[0xEAFF_FFFE]), None);
+        let before = other.save_state();
+        assert!(other
+            .load_state(&state)
+            .unwrap_err()
+            .contains("another game"));
+        assert!(other.load_state(&state[..state.len() - 9]).is_err());
+        assert!(other.load_state(b"junk").is_err());
+        assert_eq!(other.save_state(), before);
     }
 }

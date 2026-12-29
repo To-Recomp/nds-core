@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+nds-state = { path = "../nds-state" }
 nds = { path = "../nds" }
 gba-ppu = { path = "../gba-ppu" }
 gba-apu = { path = "../gba-apu" }
