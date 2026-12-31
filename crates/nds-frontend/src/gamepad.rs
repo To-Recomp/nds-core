@@ -901,6 +901,23 @@ fn trigger(p: &gilrs::Gamepad<'_>, button: gilrs::Button, axis: gilrs::Axis) -> 
     p.is_pressed(button) || p.value(axis) > TRIGGER_THRESHOLD
 }
 
+/// The DS keys only the plain layout maps (see [`Gamepad::set_plain`]).
+#[cfg(feature = "plain-window")]
+fn plain_extra_keys(pressed: impl Fn(gilrs::Button) -> bool) -> u16 {
+    use crate::input::{KEY_L, KEY_R, KEY_SELECT, KEY_X, KEY_Y};
+    use gilrs::Button;
+    [
+        (Button::North, KEY_X),
+        (Button::West, KEY_Y),
+        (Button::LeftTrigger, KEY_L),
+        (Button::RightTrigger, KEY_R),
+        (Button::Select, KEY_SELECT),
+    ]
+    .into_iter()
+    .filter(|&(b, _)| pressed(b))
+    .fold(0, |keys, (_, k)| keys | k)
+}
+
 /// `gilrs`-backed pad reader. Works without a pad (and hot-plugs).
 #[cfg(feature = "plain-window")]
 pub struct Gamepad {
@@ -908,10 +925,19 @@ pub struct Gamepad {
     mapper: PadMapper,
     message: bool,
     shake: bool,
+    /// Plain DS layout (games played on the buttons), see [`Gamepad::set_plain`].
+    plain: bool,
 }
 
 #[cfg(feature = "plain-window")]
 impl Gamepad {
+    /// Plain DS layout for games that are played on the buttons: every DS button has its pad button
+    /// (North = X, West = Y, shoulders = L / R, Select), the left stick presses the D-pad everywhere,
+    /// and the pen stays on the right stick + LT. No gesture, menu focus or microphone button.
+    pub fn set_plain(&mut self) {
+        self.plain = true;
+        self.mapper.profile.walk_keys = true;
+    }
     pub fn new(profile: PadProfile) -> Gamepad {
         let gilrs = match gilrs::Gilrs::new() {
             Ok(g) => {
@@ -930,6 +956,7 @@ impl Gamepad {
             mapper: PadMapper::new(profile),
             message: false,
             shake: false,
+            plain: false,
         }
     }
 
@@ -964,6 +991,9 @@ impl Gamepad {
                     i.keys |= k;
                 }
             }
+            if self.plain {
+                i.keys |= plain_extra_keys(|b| p.is_pressed(b));
+            }
             let ax = |a| p.value(a);
             let (wx, wy) = (ax(Axis::LeftStickX), ax(Axis::LeftStickY));
             if len2((wx, wy)) > len2(i.walk) {
@@ -979,6 +1009,9 @@ impl Gamepad {
             let lt = trigger(&p, Button::LeftTrigger2, Axis::LeftZ);
             i.pen |= lt;
             i.lever_down |= lt;
+            if self.plain {
+                continue;
+            }
             i.lever_up |= trigger(&p, Button::RightTrigger2, Axis::RightZ);
             i.whistle |= p.is_pressed(Button::RightTrigger);
             i.alt |= p.is_pressed(Button::Select);
@@ -989,7 +1022,7 @@ impl Gamepad {
             i.back |= p.is_pressed(Button::East);
             i.toggle |= p.is_pressed(Button::RightThumb);
         }
-        i.menu_screen = menu_screen;
+        i.menu_screen = menu_screen && !self.plain;
         i.train = train;
         i.message = self.message;
         i.shake = self.shake;
@@ -1001,6 +1034,20 @@ impl Gamepad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "plain-window")]
+    #[test]
+    fn plain_layout_maps_every_remaining_ds_key_by_position() {
+        use crate::input::{KEY_L, KEY_R, KEY_SELECT, KEY_X, KEY_Y};
+        use gilrs::Button;
+        assert_eq!(plain_extra_keys(|_| false), 0);
+        assert_eq!(
+            plain_extra_keys(|_| true),
+            KEY_X | KEY_Y | KEY_L | KEY_R | KEY_SELECT
+        );
+        assert_eq!(plain_extra_keys(|b| b == Button::North), KEY_X);
+        assert_eq!(plain_extra_keys(|b| b == Button::West), KEY_Y);
+    }
 
     fn run(m: &mut PadMapper, i: PadInput, n: usize) -> PadOutput {
         let mut o = PadOutput::default();
