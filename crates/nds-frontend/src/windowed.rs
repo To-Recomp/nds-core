@@ -30,6 +30,8 @@ pub struct WindowOpts {
     pub fullscreen: bool,
     /// Touch-screen positions the gamepad gestures use (e.g. the game's Menu button).
     pub pad: PadProfile,
+    /// Plain DS pad layout instead of the gesture layout (see [`Gamepad::set_plain`]).
+    pub plain_pad: bool,
     /// The game's touch hotspots (enables focus navigation in menus); called once per frame.
     pub hotspots: Option<HotspotProvider>,
     /// Link's position on the touch screen (the spin attack circles him); called once per frame.
@@ -58,6 +60,7 @@ impl Default for WindowOpts {
             stats: false,
             fullscreen: false,
             pad: PadProfile::default(),
+            plain_pad: false,
             hotspots: None,
             link: None,
             activate: None,
@@ -570,7 +573,10 @@ pub fn run_windowed(mut nds: nds::Nds, opts: WindowOpts) -> Result<(), String> {
     el.set_control_flow(ControlFlow::Poll);
     let now = Instant::now();
     let save_writer = opts.save_path.clone().map(SaveWriter::new);
-    let pad = Gamepad::new(opts.pad);
+    let mut pad = Gamepad::new(opts.pad);
+    if opts.plain_pad {
+        pad.set_plain();
+    }
     let mut app = App {
         nds,
         opts,
