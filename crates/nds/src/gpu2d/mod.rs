@@ -28,7 +28,8 @@ pub struct Env2d<'a> {
 
 const REG_LEN: usize = 0x70;
 const VALID: u32 = 0x8000_0000;
-const F_3D_BLEND: u32 = 1 << 28;
+/// A pixel of the 3D layer: it blends with its own alpha, never with EVA / EVB.
+const F_3D: u32 = 1 << 28;
 const F_OBJ_SEMI: u32 = 1 << 24;
 const F_OBJ_BMP_ALPHA: u32 = 1 << 25;
 
@@ -574,7 +575,7 @@ impl Gpu2d {
                     let a = (tpix >> 26) & 15;
                     let ea = a + 1;
                     res = blend_alpha(tcol, scol, ea, 16 - ea);
-                } else if tid == 0 && tpix & F_3D_BLEND != 0 {
+                } else if tid == 0 && tpix & F_3D != 0 && ((tpix >> 16) & 31 < 31 || s_second) {
                     let a = (tpix >> 16) & 31;
                     let ch = |s: u32| {
                         ((((tcol as u32 >> s) & 31) * (a + 1)
@@ -615,7 +616,7 @@ impl Gpu2d {
                 a5 = 1;
             }
             let c = ((p >> 19) & 31) | ((p >> 11) & 31) << 5 | ((p >> 3) & 31) << 10;
-            out[x as usize] = VALID | c | a5 << 16 | if a5 < 31 { F_3D_BLEND } else { 0 };
+            out[x as usize] = VALID | c | a5 << 16 | F_3D;
         }
     }
 
@@ -1125,6 +1126,28 @@ mod tests {
         let o = run(&mut g, &mut tv, &pal, &oam, 0);
         // r = 31*8/16 = 15, b = 15
         assert_eq!(o[0], expand(15 | 15 << 10));
+    }
+
+    #[test]
+    fn opaque_3d_over_a_second_target_ignores_eva_evb() {
+        let (mut g, mut tv, pal, oam) = text_scene();
+        g.write_reg(0, 4, 0x0001_0108); // BG0 = 3D
+        g.write_reg(0x50, 2, 0x2041); // alpha, BG0 first, backdrop second
+        g.write_reg(0x52, 2, 0); // EVA = EVB = 0 (Tales of Hearts after a menu)
+        let mut layer = [0u32; 256];
+        layer[0] = 0xFF00_FF00; // opaque green; x = 1 stays transparent
+        let mut f = || 0u32;
+        let mut env = Env2d {
+            vram: &mut tv,
+            pal: &pal,
+            oam: &oam,
+            layer3d: Some(&layer),
+            main_ram_fifo: &mut f,
+        };
+        let mut out = [0u32; 256];
+        g.render_line(0, &mut env, &mut out);
+        assert_eq!(out[0], expand(31 << 5));
+        assert_eq!(out[1], expand(0x7C00));
     }
 
     #[test]
