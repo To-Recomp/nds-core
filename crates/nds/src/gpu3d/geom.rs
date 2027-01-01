@@ -586,6 +586,9 @@ impl Gpu3d {
             return;
         }
         let alpha = (attr >> 16) & 31;
+        // Alpha textures (A3I5, A5I3) make a polygon translucent whatever its own alpha, except in decal mode,
+        // which keeps the polygon alpha.
+        let alpha_texture = matches!((self.teximg >> 26) & 7, 1 | 6) && (attr >> 4) & 1 == 0;
         let ymin = sv[..n].iter().map(|v| v.y).min().unwrap();
         let ymax = sv[..n].iter().map(|v| v.y).max().unwrap();
         let first = self.geo.verts.len() as u32;
@@ -598,7 +601,7 @@ impl Gpu3d {
             pltt: self.pltt,
             ymin,
             ymax,
-            trans: (1..=30).contains(&alpha),
+            trans: (1..=30).contains(&alpha) || (alpha == 31 && alpha_texture),
         });
     }
 

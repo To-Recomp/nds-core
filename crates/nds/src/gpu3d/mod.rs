@@ -662,6 +662,44 @@ mod tests {
     }
 
     #[test]
+    fn alpha_textures_are_drawn_after_opaque_polygons() {
+        // A5I3: every texel is palette colour 0 (blue) at alpha 15, so the polygon is translucent even at polygon
+        // alpha 31. Submitted first and nearer than an opaque red quad, it must still blend over that quad.
+        struct Half;
+        impl TexMem for Half {
+            fn tex8(&self, _: u32) -> u8 {
+                15 << 3
+            }
+            fn tex_pal16(&self, _: u32) -> u16 {
+                0x7C00
+            }
+        }
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.write_reg(0x0400_0060, 2, 1 | (1 << 3)); // texture mapping, blending
+        let quad = |g: &mut Gpu3d, z: i32| {
+            g.gx_cmd_port(0x40, 1);
+            vtx16(g, -0x1000, -0x1000, z);
+            vtx16(g, 0x1000, -0x1000, z);
+            vtx16(g, 0x1000, 0x1000, z);
+            vtx16(g, -0x1000, 0x1000, z);
+            g.gx_cmd_port(0x41, 0);
+        };
+        g.gx_cmd_port(0x2A, 6 << 26); // A5I3, 8x8
+        quad(&mut g, -0x400);
+        g.gx_cmd_port(0x2A, 0);
+        g.gx_cmd_port(0x20, 0x001F); // red
+        quad(&mut g, 0);
+        g.gx_cmd_port(0x50, 0);
+        g.step(10_000_000);
+        g.vblank_start();
+        g.render_start(&Half);
+        let p = g.line(50)[50];
+        let (r, b) = ((p >> 16) & 0xFF, p & 0xFF);
+        assert!(r > 100 && r < 160 && b > 100 && b < 160, "mix {p:#x}");
+    }
+
+    #[test]
     fn swap_stalls_until_vblank() {
         let mut g = Gpu3d::new();
         g.gx_cmd_port(0x50, 0);
