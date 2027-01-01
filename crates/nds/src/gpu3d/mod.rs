@@ -8,8 +8,10 @@
 //! - `gx_cmd_port(cmd, param)`: direct ports.
 //! - `step(units)`: advance the geometry engine by ARM9 cycles; returns true when SYS should re-check `fifo_state`.
 //! - `fifo_state()`: GXSTAT bit25/26 equivalents + DMA request (FIFO less than half full).
-//! - `vblank_start(tex)`: at line 192; if SWAP_BUFFERS was executed, the pending geometry is rasterized now and
-//!   the geometry engine (stalled by the swap) resumes.
+//! - `vblank_start()`: at line 192; if SWAP_BUFFERS was executed, the pending geometry is handed to the rasterizer
+//!   and the geometry engine (stalled by the swap) resumes.
+//! - `render_start(tex)`: at line 214; rasterizes a swapped frame. Textures, palettes and render registers are read
+//!   here, after the game's VBlank handler has uploaded them.
 //! - `line(y)`: rendered scanline of the last swapped frame, 0xAARRGGBB, alpha 0 = empty.
 //! - `busy()`: geometry engine busy flag (GXSTAT bit27).
 //! GXSTAT bits 30-31 (IRQ mode) are readable through `read_reg(0x04000600, 4)`; SYS raises the IRQ.
@@ -93,10 +95,13 @@ pub struct Gpu3d {
     box_result: bool,
 
     geo: GeoBuf,
+    /// The swapped frame the rasterizer reads; `render_due` until `render_start` has drawn it.
+    render_geo: GeoBuf,
+    render_due: bool,
     raster: Raster,
     snap: TexSnap,
     front: Vec<[u32; 256]>,
-    /// Debug only: when set, `vblank_start` keeps a copy of the rasterized geometry in `last_geo`.
+    /// Debug only: when set, `render_start` keeps a copy of the rasterized geometry in `last_geo`.
     pub keep_last: bool,
     last_geo: Option<(Vec<geom::Poly>, Vec<geom::SVert>, RenderRegs, [u32; 5])>,
 }
@@ -159,6 +164,8 @@ impl Gpu3d {
             vec_result: [0; 3],
             box_result: false,
             geo: GeoBuf::default(),
+            render_geo: GeoBuf::default(),
+            render_due: false,
             raster: Raster::new(),
             snap: TexSnap::new(),
             front: vec![[0u32; 256]; 192],
@@ -409,31 +416,37 @@ impl Gpu3d {
             fog_off: u16_at(0x35C),
             fog_tbl,
             toon,
-            wbuf: self.geo.w_buffer,
-            manual: self.geo.manual_sort,
+            wbuf: self.render_geo.w_buffer,
+            manual: self.render_geo.manual_sort,
         }
     }
 
-    pub fn vblank_start(&mut self, tex: &dyn TexMem) {
+    pub fn vblank_start(&mut self) {
         if !self.swap_wait {
             return;
         }
         self.swap_wait = false;
+        std::mem::swap(&mut self.geo, &mut self.render_geo);
+        self.geo.clear();
+        // The buffering mode is a latch of the geometry engine, not a property of one frame.
+        self.geo.w_buffer = self.render_geo.w_buffer;
+        self.geo.manual_sort = self.render_geo.manual_sort;
+        self.render_due = true;
+    }
+
+    pub fn render_start(&mut self, tex: &dyn TexMem) {
+        if !std::mem::take(&mut self.render_due) {
+            return;
+        }
         let regs = self.render_regs();
-        if regs.cnt & 1 != 0 && self.geo.polys.iter().any(|p| (p.tex >> 26) & 7 != 0) {
+        let geo = &self.render_geo;
+        if regs.cnt & 1 != 0 && geo.polys.iter().any(|p| (p.tex >> 26) & 7 != 0) {
             self.snap.load(tex);
         }
-        self.raster
-            .render(&self.geo, &regs, &self.snap, &mut self.front);
+        self.raster.render(geo, &regs, &self.snap, &mut self.front);
         if self.keep_last {
-            self.last_geo = Some((
-                self.geo.polys.clone(),
-                self.geo.verts.clone(),
-                regs,
-                self.geo.drops,
-            ));
+            self.last_geo = Some((geo.polys.clone(), geo.verts.clone(), regs, geo.drops));
         }
-        self.geo.clear();
     }
 
     /// Debug: text dump of the polygons of the last swapped frame (needs `keep_last`).
@@ -547,7 +560,8 @@ mod tests {
     fn run(g: &mut Gpu3d) {
         g.gx_cmd_port(0x50, 0);
         g.step(10_000_000);
-        g.vblank_start(&NoTex);
+        g.vblank_start();
+        g.render_start(&NoTex);
     }
 
     #[test]
@@ -655,9 +669,37 @@ mod tests {
         g.step(100_000);
         assert!(g.busy());
         assert_eq!(g.mode, 0);
-        g.vblank_start(&NoTex);
+        g.vblank_start();
         g.step(100_000);
         assert_eq!(g.mode, 1);
+    }
+
+    #[test]
+    fn textures_are_read_at_render_start_not_at_the_swap() {
+        struct Flat(u16);
+        impl TexMem for Flat {
+            fn tex8(&self, _: u32) -> u8 {
+                1
+            }
+            fn tex_pal16(&self, _: u32) -> u16 {
+                self.0
+            }
+        }
+        let mut g = Gpu3d::new();
+        setup(&mut g);
+        g.write_reg(0x0400_0060, 2, 1); // texture mapping
+        g.gx_cmd_port(0x2A, 4 << 26); // 256-colour texture, 8x8
+        g.gx_cmd_port(0x40, 1);
+        vtx16(&mut g, -0x1000, -0x1000, 0);
+        vtx16(&mut g, 0x1000, -0x1000, 0);
+        vtx16(&mut g, 0x1000, 0x1000, 0);
+        vtx16(&mut g, -0x1000, 0x1000, 0);
+        g.gx_cmd_port(0x50, 0);
+        g.step(10_000_000);
+        g.vblank_start();
+        // the palette uploaded during VBlank (blue) is the one the frame is drawn with
+        g.render_start(&Flat(0x7C00));
+        assert_eq!(g.line(50)[50], 0xFF00_00FF);
     }
 
     #[test]

@@ -5,6 +5,10 @@ use super::*;
 use crate::gpu2d::Env2d;
 use crate::iface::{CYCLES_PER_LINE, LINES_PER_FRAME, SCREEN_H, SCREEN_W};
 
+/// The 3D rendering engine starts drawing the swapped frame on this line, late enough for the VBlank handler to have
+/// uploaded its textures.
+const RENDER_3D_LINE: u32 = 214;
+
 /// Cycle offset of the start of H-blank inside a scanline (256 dots * 12 units).
 const HBLANK_AT: u64 = 3072;
 
@@ -63,6 +67,11 @@ impl Bus {
         if n == SCREEN_H as u32 {
             self.vblank_start();
         }
+        if n == RENDER_3D_LINE {
+            if let Some(g) = self.gpu3d.as_mut() {
+                g.render_start(&self.vram);
+            }
+        }
     }
 
     fn vblank_start(&mut self) {
@@ -78,7 +87,7 @@ impl Bus {
             b.vblank_start();
         }
         if let Some(g) = self.gpu3d.as_mut() {
-            g.vblank_start(&self.vram);
+            g.vblank_start();
         }
         self.dma_trigger(0, 1);
         self.dma_trigger(1, 1);
